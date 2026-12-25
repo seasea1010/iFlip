@@ -24,6 +24,19 @@ import android.window.OnBackInvokedDispatcher;
  */
 public class MainActivity extends Activity {
     static final String ACTION_MAC_RESTARTED = "dev.seasea.iflip.MAC_RESTARTED";
+    /**
+     * The explicit "start the guest" signal. The launcher opens HomeActivity, never this
+     * panel, and opening this panel alone does not boot: the boot thread proceeds only
+     * when the intent carries this extra, or a guest is already running to reconnect to
+     * (Kernel.isRunning). Every caller that means "start it" — Home's start button, safe
+     * mode, a serial restart, an IPA share, the running notification — puts it on.
+     * WatchActivity is exempt: the companion watch is opened only to run.
+     */
+    static final String EXTRA_BOOT = "dev.seasea.iflip.BOOT";
+    // EXTRA_BOOT seen on this visit's intents. Written on the main thread before a boot
+    // thread starts, so the thread's read is ordered by the thread's start.
+    private boolean bootRequested;
+    private boolean bootThreadOut;  // main thread: a boot thread is still working
     /** Wait before re-hiding unexpectedly visible bars so transient swipe peeks are not fought. */
     private static final long IMMERSIVE_REHIDE_DELAY_MS = 500;
 
@@ -394,13 +407,17 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         pinAttemptedThisVisit = savedInstanceState != null && savedInstanceState.getBoolean("pin_attempted");
+        bootRequested = getIntent() != null && getIntent().getBooleanExtra(EXTRA_BOOT, false);
         if (WatchActivity.companion && (!WatchActivity.available(this) || Setup.needed(this))) {
             finish();
             return;
         }
         visible = self;
         if (!Device.current(this).wifiBridge()) WifiLink.stop();
-        if (Setup.needed(this)) {  // a device not set up yet: the guide first
+        // A device not set up yet: the guide first, where a start was asked for. With no
+        // start asked for, the boot thread's gate sends this visit to HomeActivity, which
+        // points at the guide itself; opening the panel alone starts nothing.
+        if (bootRequested && Setup.needed(this)) {
             WifiLink.stop();
             startActivity(new android.content.Intent(this, SetupActivity.class));
             finish();
@@ -410,13 +427,16 @@ public class MainActivity extends Activity {
         powerManager = getSystemService(android.os.PowerManager.class);
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         TorchLink.start(this);    // the phone's camera LED, for the iOS running here
-        // Power Off in iOS: the system is off, and so is this window (the next start boots it).
-        // Restart: it boots again, and the activity is made again for the new system's links.
+        // Power Off in iOS: the system is off, and this window gives way to HomeActivity
+        // (the next start is asked for there). Restart: it boots again, and the activity
+        // is made again for the new system's links.
         end = restart -> {
             if (!restart) {
-                runOnUiThread(this::finishAndRemoveTask);
+                runOnUiThread(this::goHome);
                 return;
             }
+            // The recreated activity reconnects to the system booted here, which the
+            // gate allows without EXTRA_BOOT; if that boot failed, it goes home instead.
             if (mac) ExternalDisplay.setLaunchDisplayId(ExternalDisplay.activityDisplayId(this));
             android.content.Context app = getApplicationContext();
             Kernel.boot(app);
@@ -467,6 +487,7 @@ public class MainActivity extends Activity {
         else if (device == Device.MAC) LocationLink.askWifi(this);  // real SSID in macOS Wi-Fi
         if (device.ios()) {
             homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)), () -> {
+                FlipProfile.noteGuestReady(getApplicationContext());
                 if (orientationLock != null) orientationLock.onHomeReady();
                 int boot = Kernel.generation();
                 runOnUiThread(() -> {
@@ -523,6 +544,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
+        boolean boot = intent.getBooleanExtra(EXTRA_BOOT, false);
+        if (boot && !bootRequested) {
+            bootRequested = true;
+            // Already started with no boot thread out (this visit began as a reconnect
+            // whose guest has since ended, say): start one now, as onStart would.
+            if (started && !bootThreadOut && !isFinishing() && !isDestroyed())
+                startBootThread();
+        }
         if (ACTION_MAC_RESTARTED.equals(intent.getAction())) {
             if (!isFinishing() && !isDestroyed()) recreate();
             return;
@@ -530,6 +560,29 @@ public class MainActivity extends Activity {
         if (hasWindowFocus()) GuestClipboard.onPanelFocus(this);
         Installer.handle(this, intent);
         handleQuickActions(intent);
+    }
+
+    /**
+     * Back to HomeActivity, the app's front door, leaving a running guest running
+     * (BackgroundService keeps it). HomeActivity is brought to the front of this task
+     * where it already sits under the panel, and made where it does not; this panel
+     * then finishes, so Back from home leaves the app as a launcher visit should.
+     * Main thread.
+     */
+    private void goHome() {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            startActivity(new android.content.Intent(this, HomeActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        } catch (RuntimeException e) {
+            // The guest powered off while this panel was behind other apps and
+            // Android would not let it bring home forward: finishing still leaves
+            // the launcher, and home is one tap from there.
+            android.util.Log.w("iFlip", "cannot bring home forward", e);
+        }
+        finish();
     }
 
     private void handleQuickActions(android.content.Intent intent) {
@@ -541,17 +594,23 @@ public class MainActivity extends Activity {
     private boolean pendingQuickActions;
     private boolean recreatePendingQuickActions;
 
-    /** A completed back with no left-edge gesture closes macOS IME, takes iOS Home, or leaves the app. */
+    /**
+     * A completed back with no left-edge gesture closes the macOS bar, or returns to
+     * HomeActivity — even while the guest runs, which BackgroundService keeps running,
+     * so home's "Return" reconnects to the same system. The left edge still reaches
+     * iOS as its own back swipe, and the watch keeps its old way out: it has no home
+     * screen of its own to return to.
+     */
     private void backWithoutGesture() {
         if (macControls != null && macControls.isBarOpen()) {
             macControls.closeBar();
             return;
         }
-        if (mac || !panel.showsIos()) {
+        if (this instanceof WatchActivity) {
             moveTaskToBack(true);
-        } else {
-            panel.home();
+            return;
         }
+        goHome();
     }
 
     /**
@@ -614,7 +673,7 @@ public class MainActivity extends Activity {
      * is turned off — is forwarded directly to iOS as an edge swipe as it happens (PanelView.backStart),
      * so pages and horizontal gestures follow the finger without Android kicking iOS to Home.
      * Right-edge swipes with right-edge-to-Home on (the default), or a hardware/3-button back with no
-     * edge, go through backWithoutGesture: Home, or with no iOS on the panel, out of the app.
+     * edge, go through backWithoutGesture: back to HomeActivity, the guest left running.
      */
     @android.annotation.TargetApi(34)
     private void followBackGestures() {
@@ -1471,9 +1530,7 @@ public class MainActivity extends Activity {
         lastDisplayRotationState = displayRotationState(startDisplay);
         if (panel != null && !mac && !watch) panel.syncRotation();
         syncDisplayRefreshRate(startDisplay);
-        final android.content.Context app = getApplicationContext();
         final PanelLink startLink = link;
-        final int generation = startGeneration;
         // Seed the phone's ringer position before starting the boot thread so
         // PanelLink's connect handshake never sends its default (ring=true) ahead
         // of the actual Android ringer mode (#1103).
@@ -1486,63 +1543,7 @@ public class MainActivity extends Activity {
             getSystemService(android.hardware.input.InputManager.class).registerInputDeviceListener(inputDevices, volumeHandler);
             inputDevicesChanged();
         }
-        new Thread(() -> {  // (it looks for a running system at its panel socket first)
-            if (Kernel.ended()) Kernel.awaitPhantomKill(Kernel.generation(), 1500);
-            boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
-            BootStats previous = Kernel.stats;
-            // The service follows the guest, not the Activity connection. Keep the
-            // decision with boot so an old failure cannot stop a newer guest.
-            synchronized (Kernel.class) {
-                if (bootAbandoned()) return;
-                if (Kernel.needsSetup(app)) {
-                    runOnUiThread(() -> openSetup(startLink, generation));
-                    return;
-                }
-                Kernel.State state = Kernel.boot(app);
-                if (state != Kernel.State.RUNNING) {
-                    BackgroundService.stop();
-                    boolean gpu = state == Kernel.State.FAILED && Kernel.gpuRequired();
-                    runOnUiThread(() -> showBootFailure(startLink, generation, state, gpu));
-                    return;
-                }
-                if (bootAbandoned()) return;  // its stop is waiting for this lock
-                BackgroundService.start(app);
-            }
-            // Boot has selected (or restored) the effective Mac geometry.
-            if (Device.current(app) == Device.MAC) {
-                IosFiles.rootsChanged(app);
-                runOnUiThread(() -> {
-                    if (link == startLink && !startLink.stopped() && !isFinishing() && !isDestroyed())
-                        syncGuestDisplay();
-                });
-            }
-            // A reconnect skips GuestFiles.install. Never create input for a running guest.
-            if (MicLink.available(app)) {
-                runOnUiThread(() -> {
-                    // onStop retired this connection, or a quick restart superseded
-                    // this boot thread (same link kept up for a settling lock).
-                    if (!bootCallbackCurrent(startLink, generation)) return;
-                    mic = new MicLink(this);
-                    mic.focus(resumed && hasWindowFocus() && !isInPictureInPictureMode());
-                });
-            }
-            BootStats current = Kernel.stats;
-            panel.observe(startLink, current, previous != current);
-            if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
-            startLink.start(PanelLink.socketPath(app));
-            startSound.start(app, AudioLink.socketPath(app));
-            if (homeReady != null) {
-                // A new boot has now removed the previous marker. onStop retires the link
-                // before stopping these watches; check it under the same lock as stop().
-                synchronized (homeReady) {
-                    if (!startLink.stopped() && !linkRetiring) homeReady.start();
-                }
-            }
-            panel.clearFailure(first || Kernel.started());
-            if (first)
-                panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
-            if (Kernel.started()) watchBoot(app);
-        }, "boot").start();
+        startBootThread();
         if (!isInPictureInPictureMode()) openCameraLink();
         haptics = HapticLink.open(this, startSound::outputLatencyMs);
         volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
@@ -1562,6 +1563,98 @@ public class MainActivity extends Activity {
         CellularLink.start(this);  // the same for the phone's SIM cards, where the user turned that on
         // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
         if (Device.current(this).ios()) SendToAndroid.start(this);
+    }
+
+    /** Starts this start's boot thread. Main thread, from onStart or a late EXTRA_BOOT. */
+    private void startBootThread() {
+        final android.content.Context app = getApplicationContext();
+        final PanelLink startLink = link;
+        final AudioLink startSound = sound;
+        final int generation = startGeneration;
+        bootThreadOut = true;
+        new Thread(() -> {  // (it looks for a running system at its panel socket first)
+            try {
+                bootWork(app, startLink, startSound, generation);
+            } finally {
+                runOnUiThread(() -> {
+                    if (generation == startGeneration) bootThreadOut = false;
+                });
+            }
+        }, "boot").start();
+    }
+
+    private void bootWork(android.content.Context app, PanelLink startLink,
+            AudioLink startSound, int generation) {
+        // The gate: this panel boots only where a start was asked for (EXTRA_BOOT)
+        // or a guest is already running to reconnect to. Otherwise this visit was
+        // not a start at all — a stale task, a notification after the guest ended —
+        // and HomeActivity, which asks before starting, is where it belongs.
+        // WatchActivity is exempt: the companion is opened only to run.
+        if (!bootRequested && !(this instanceof WatchActivity) && !Kernel.isRunning(app)) {
+            runOnUiThread(() -> {
+                if (bootCallbackCurrent(startLink, generation)) goHome();
+            });
+            return;
+        }
+        if (Kernel.ended()) Kernel.awaitPhantomKill(Kernel.generation(), 1500);
+        boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
+        BootStats previous = Kernel.stats;
+        // The service follows the guest, not the Activity connection. Keep the
+        // decision with boot so an old failure cannot stop a newer guest.
+        synchronized (Kernel.class) {
+            if (bootAbandoned()) return;
+            if (Kernel.needsSetup(app)) {
+                runOnUiThread(() -> openSetup(startLink, generation));
+                return;
+            }
+            // iFlip: hold the process from the start of the boot, not after it. The
+            // boot's memory peak is exactly when a 6 GB phone's low-memory killer
+            // looks, and a foreground service is the one protection the app has.
+            // A failed boot stops it again below.
+            BackgroundService.start(app);
+            Kernel.State state = Kernel.boot(app);
+            if (state != Kernel.State.RUNNING) {
+                BackgroundService.stop();
+                boolean gpu = state == Kernel.State.FAILED && Kernel.gpuRequired();
+                runOnUiThread(() -> showBootFailure(startLink, generation, state, gpu));
+                return;
+            }
+            if (bootAbandoned()) return;  // its stop is waiting for this lock
+        }
+        // Boot has selected (or restored) the effective Mac geometry.
+        if (Device.current(app) == Device.MAC) {
+            IosFiles.rootsChanged(app);
+            runOnUiThread(() -> {
+                if (link == startLink && !startLink.stopped() && !isFinishing() && !isDestroyed())
+                    syncGuestDisplay();
+            });
+        }
+        // A reconnect skips GuestFiles.install. Never create input for a running guest.
+        if (MicLink.available(app)) {
+            runOnUiThread(() -> {
+                // onStop retired this connection, or a quick restart superseded
+                // this boot thread (same link kept up for a settling lock).
+                if (!bootCallbackCurrent(startLink, generation)) return;
+                mic = new MicLink(this);
+                mic.focus(resumed && hasWindowFocus() && !isInPictureInPictureMode());
+            });
+        }
+        BootStats current = Kernel.stats;
+        panel.observe(startLink, current, previous != current);
+        if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
+        startLink.start(PanelLink.socketPath(app));
+        startSound.start(app, AudioLink.socketPath(app));
+        if (homeReady != null) {
+            // A new boot has now removed the previous marker. onStop retires the link
+            // before stopping these watches; check it under the same lock as stop().
+            synchronized (homeReady) {
+                if (!startLink.stopped() && !linkRetiring) homeReady.start();
+            }
+        }
+        panel.clearFailure(first || Kernel.started());
+        if (first)
+            panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
+        if (Kernel.started()) watchBoot(app);
     }
 
     /**

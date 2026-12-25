@@ -226,8 +226,10 @@ public class BackgroundService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.running_channel),
                 NotificationManager.IMPORTANCE_LOW));  // (MIN makes the system add a louder notice)
         PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, WatchActivity.companion ? WatchActivity.class : MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_IMMUTABLE);
+                new Intent(this, WatchActivity.companion ? WatchActivity.class : MainActivity.class)
+                        .putExtra(MainActivity.EXTRA_BOOT, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder n = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
                 .setContentTitle(title)
@@ -248,9 +250,14 @@ public class BackgroundService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // Settings has its own task. Removing it must never end the guest.
-        if (rootIntent == null || !new android.content.ComponentName(this, MainActivity.class)
-                .equals(rootIntent.getComponent()) || Device.current(this) != Device.PHONE
+        // Settings has its own task. Removing it must never end the guest. The guest's
+        // task is rooted at HomeActivity (the launcher) with the panel above it, or at
+        // the panel itself where a start opened it in a task of its own.
+        if (rootIntent == null || !(new android.content.ComponentName(this, MainActivity.class)
+                        .equals(rootIntent.getComponent())
+                || new android.content.ComponentName(this, HomeActivity.class)
+                        .equals(rootIntent.getComponent()))
+                || Device.current(this) != Device.PHONE
                 || !getSharedPreferences("panel", MODE_PRIVATE).getBoolean(STOP_ON_REMOVE, false)) return;
         int removed = Kernel.generation();
         Context app = getApplicationContext();

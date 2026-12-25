@@ -1,0 +1,65 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- HomeActivity: the front door. The guest starts from here, explicitly. -->
+    <string name="home_title">iFlip</string>
+    <string name="home_subtitle">%1$s on this device</string>
+    <string name="home_based_on">Based on iDroid</string>
+    <string name="home_shortcut_start">Start iOS</string>
+
+    <string name="home_status_checking">Checking…</string>
+    <string name="home_status_not_setup">Not set up yet</string>
+    <string name="home_status_not_setup_detail">The setup guide checks this device and downloads the firmware. Nothing starts until you ask it to.</string>
+    <string name="home_status_downloading">Downloading</string>
+    <string name="home_status_downloading_detail">The firmware is being downloaded or prepared. The setup guide shows the progress.</string>
+    <string name="home_status_ready">Ready to start</string>
+    <string name="home_status_ready_detail">%1$s is installed and not running.</string>
+    <string name="home_status_running">Running</string>
+    <string name="home_status_running_detail">%1$s is running. Leaving this screen does not stop it.</string>
+    <string name="home_status_crashed">Ended abnormally last time</string>
+    <string name="home_status_crashed_detail">%1$s is installed and not running. The report below says what was recorded.</string>
+
+    <string name="home_boot">Start %1$s</string>
+    <string name="home_return">Return to %1$s</string>
+    <string name="home_stop">Stop</string>
+    <string name="home_stop_title">Stop %1$s?</string>
+    <string name="home_stop_detail">The guest is powered off. Unsaved work in it is lost.</string>
+    <string name="home_stopping">Stopping…</string>
+    <string name="home_open_setup">Open the setup guide</string>
+
+    <string name="home_more">More</string>
+    <string name="home_settings_detail">Display, bridges, device, logs and more</string>
+    <string name="home_safe_unavailable">Safe mode is for the iPhone guest.</string>
+
+    <!-- The Flip 2 profile (FlipProfile): bundles of settings that already exist. -->
+    <string name="profile_title">Flip 2 profile</string>
+    <string name="profile_detected">Detected: %1$s · %2$s · %3$s</string>
+    <string name="profile_not_detected">This device was not detected as a Flip 2 (%1$s). A profile can still be applied; it writes the same settings.</string>
+    <string name="profile_custom">No profile is applied: your own settings stand. Choosing one overwrites the bundled settings.</string>
+    <string name="profile_stable">Stable</string>
+    <string name="profile_stable_detail">60 Hz · drawn at 2x · camera, microphone, cellular status and Dynamic Island off</string>
+    <string name="profile_balanced">Balanced</string>
+    <string name="profile_balanced_detail">60 Hz · resolution Auto · camera on</string>
+    <string name="profile_limit">Limit</string>
+    <string name="profile_limit_detail">No refresh ceiling (120 Hz here) · drawn at 3x · camera on</string>
+    <string name="profile_note">Applies at the next start: the refresh ceiling, the drawn resolution, the GPU driver choice (Auto) and the bridge switches above. The microphone and cellular status are only ever turned off here; turning them on is done in Settings, where their permissions are asked. Bluetooth, location and the clipboard have no switch a profile can write.</string>
+    <string name="profile_downgraded">The last start ended abnormally, so the profile was stepped down to %1$s before the next start.</string>
+    <string name="profile_at_floor">The last start ended abnormally. The profile is already at its safest, so nothing was stepped down.</string>
+    <string name="profile_downgrade_count">Automatic step-downs in a row: %1$d</string>
+
+    <!-- The device check on the home screen. -->
+    <string name="home_checks_title">Device check</string>
+    <string name="home_check_gpu_unchecked">Not checked yet.</string>
+    <string name="home_check_gpu_running">Not checked while the guest is running.</string>
+    <string name="home_phantom_guide">Android may stop the guest\'s processes. Lift the limit in Developer options (Disable child process restrictions) or with ADB; the setup guide walks through it.</string>
+    <string name="home_battery_guide">Allow iFlip to run in the background, so Android does not stop the guest while it is elsewhere.</string>
+    <string name="home_memory_guide">Close other apps before starting, and enable memory expansion if this device offers it. The Stable profile draws less.</string>
+
+    <!-- The last crash (CrashReportActivity). Local only, never sent. -->
+    <string name="home_crash_title">Last crash</string>
+    <string name="home_crash_card_title">The guest ended abnormally last time</string>
+    <string name="home_crash_card_detail">Tap to see the full report. It stays on this device.</string>
+    <string name="crash_copy">Copy</string>
+    <string name="crash_copied">Copied</string>
+    <string name="crash_close_clear">Close and delete</string>
+    <string name="crash_no_send">This report is not sent anywhere. Copy it only if you want to paste it yourself.</string>
+</resources>

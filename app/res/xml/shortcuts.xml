@@ -1,6 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The launcher's menu on the app's icon (a long press): the settings (SettingsActivity). -->
+<!-- The launcher's menu on the app's icon (a long press): start the guest, and the
+     settings (SettingsActivity). Starting carries MainActivity.EXTRA_BOOT, the same
+     explicit signal HomeActivity's start button sends; opening the app alone does not. -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="start"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/home_shortcut_start"
+        android:shortcutLongLabel="@string/home_shortcut_start">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="dev.seasea.iflip"
+            android:targetClass="dev.seasea.iflip.MainActivity">
+            <extra android:name="dev.seasea.iflip.BOOT" android:value="true" />
+        </intent>
+    </shortcut>
     <shortcut
         android:shortcutId="settings"
         android:enabled="true"

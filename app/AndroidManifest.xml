@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.seasea.iflip">
-    <!-- No versionCode or versionName here: scripts/build-apk.sh takes them from git. -->
-
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- No package, uses-sdk, versionCode or versionName here: Gradle sets them
+         (namespace and SDK levels in app/build.gradle.kts, versions from the build). -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -56,14 +54,15 @@
         android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Panel">
+        <!-- The front door: opening the app lands here, and the guest starts only from
+             its button (MainActivity.EXTRA_BOOT), never by opening the app alone. -->
         <activity
-            android:name=".MainActivity"
+            android:name=".HomeActivity"
             android:exported="true"
-            android:screenOrientation="unspecified"
+            android:label="iFlip"
+            android:theme="@style/Theme.Iflip"
             android:launchMode="singleTop"
-            android:windowSoftInputMode="adjustNothing|stateHidden"
-            android:supportsPictureInPicture="true"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|keyboard|navigation">
+            android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -71,6 +70,23 @@
             <!-- A long press on the app's icon: the settings. -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <!-- The guest's panel. Not exported: it is reached from inside the app, with
+             EXTRA_BOOT where a start is meant, or to reconnect to a running guest. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|keyboard|navigation" />
+        <!-- The last crash, in full, from HomeActivity's card. Local only. -->
+        <activity
+            android:name=".CrashReportActivity"
+            android:exported="false"
+            android:label="@string/home_crash_title"
+            android:theme="@style/Theme.Iflip"
+            android:screenOrientation="portrait" />
         <!-- Keep the watch's process-local kernel, display and link state separate from iOS. -->
         <activity
             android:name=".WatchActivity"

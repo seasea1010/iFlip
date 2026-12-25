@@ -1,0 +1,65 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- HomeActivity: 玄関。ゲストはここから明示的に起動する。 -->
+    <string name="home_title">iFlip</string>
+    <string name="home_subtitle">この端末で動く %1$s</string>
+    <string name="home_based_on">iDroid をもとにしています</string>
+    <string name="home_shortcut_start">iOS を起動</string>
+
+    <string name="home_status_checking">確認中…</string>
+    <string name="home_status_not_setup">まだセットアップされていません</string>
+    <string name="home_status_not_setup_detail">セットアップガイドでこの端末をチェックして、ファームウェアをダウンロードします。お願いするまで何も起動しません。</string>
+    <string name="home_status_downloading">ダウンロード中</string>
+    <string name="home_status_downloading_detail">ファームウェアのダウンロードまたは準備中です。進み具合はセットアップガイドで見られます。</string>
+    <string name="home_status_ready">起動できます</string>
+    <string name="home_status_ready_detail">%1$s はインストール済みで、まだ動いていません。</string>
+    <string name="home_status_running">実行中</string>
+    <string name="home_status_running_detail">%1$s が動いています。この画面を離れても止まりません。</string>
+    <string name="home_status_crashed">前回は異常終了しました</string>
+    <string name="home_status_crashed_detail">%1$s はインストール済みで、まだ動いていません。記録された内容は下のレポートにあります。</string>
+
+    <string name="home_boot">%1$s を起動</string>
+    <string name="home_return">%1$s に戻る</string>
+    <string name="home_stop">停止</string>
+    <string name="home_stop_title">%1$s を停止しますか？</string>
+    <string name="home_stop_detail">ゲストの電源が切れます。保存していない作業は失われます。</string>
+    <string name="home_stopping">停止中…</string>
+    <string name="home_open_setup">セットアップガイドを開く</string>
+
+    <string name="home_more">その他</string>
+    <string name="home_settings_detail">画面、橋渡し、端末、ログなど</string>
+    <string name="home_safe_unavailable">セーフモードは iPhone ゲスト用です。</string>
+
+    <!-- Flip 2 プロファイル（FlipProfile）: 既存設定の束。 -->
+    <string name="profile_title">Flip 2 プロファイル</string>
+    <string name="profile_detected">検出: %1$s · %2$s · %3$s</string>
+    <string name="profile_not_detected">この端末は Flip 2 として検出されませんでした（%1$s）。プロファイルは適用でき、書き込む設定は同じです。</string>
+    <string name="profile_custom">プロファイルは適用されていません。今の設定のままです。選ぶと束ねた設定が上書きされます。</string>
+    <string name="profile_stable">安定</string>
+    <string name="profile_stable_detail">60Hz · 描画は2倍 · カメラ・マイク・携帯電波表示・Dynamic Island はオフ</string>
+    <string name="profile_balanced">バランス</string>
+    <string name="profile_balanced_detail">60Hz · 解像度は自動 · カメラはオン</string>
+    <string name="profile_limit">限界</string>
+    <string name="profile_limit_detail">リフレッシュ上限なし（ここでは120Hz）· 描画は3倍 · カメラはオン</string>
+    <string name="profile_note">次回起動時に効きます: リフレッシュ上限、描画解像度、GPUドライバ選択（自動）、上の橋渡しスイッチ。マイクと携帯電波表示はここではオフにだけします。オンにするのは、権限を聞かれる設定画面からです。Bluetooth・位置情報・クリップボードには、プロファイルが書けるスイッチがありません。</string>
+    <string name="profile_downgraded">前回の起動が異常終了したため、次回起動前にプロファイルを %1$s へ一段落としました。</string>
+    <string name="profile_at_floor">前回の起動が異常終了しました。プロファイルは既に一番安全なため、落としていません。</string>
+    <string name="profile_downgrade_count">自動で一段落とした連続回数: %1$d</string>
+
+    <!-- ホーム画面の端末チェック。 -->
+    <string name="home_checks_title">端末チェック</string>
+    <string name="home_check_gpu_unchecked">まだチェックしていません。</string>
+    <string name="home_check_gpu_running">ゲスト実行中はチェックしません。</string>
+    <string name="home_phantom_guide">Android がゲストのプロセスを止めるかもしれません。開発者向けオプション（子プロセス制限を無効化）か ADB で上限を外してください。手順はセットアップガイドにあります。</string>
+    <string name="home_battery_guide">iFlip のバックグラウンド実行を許可して、離れている間に Android がゲストを止めないようにしてください。</string>
+    <string name="home_memory_guide">起動前に他のアプリを閉じて、この端末にメモリ拡張があれば有効にしてください。安定プロファイルは描画が軽くなります。</string>
+
+    <!-- 前回のクラッシュ（CrashReportActivity）。端末内だけ、送信なし。 -->
+    <string name="home_crash_title">前回のクラッシュ</string>
+    <string name="home_crash_card_title">前回、ゲストが異常終了しました</string>
+    <string name="home_crash_card_detail">タップすると全文が見られます。この端末の中だけにあります。</string>
+    <string name="crash_copy">コピー</string>
+    <string name="crash_copied">コピーしました</string>
+    <string name="crash_close_clear">閉じて消す</string>
+    <string name="crash_no_send">このレポートはどこにも送信されません。コピーは、自分で貼りたいときだけ使ってください。</string>
+</resources>

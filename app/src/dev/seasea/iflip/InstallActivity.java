@@ -90,6 +90,7 @@ public final class InstallActivity extends Activity {
         // The permission to read the files goes with the clip to MainActivity, which keeps it
         // while it lives (this activity is gone by the time they are read).
         Intent i = new Intent(this, MainActivity.class)
+                .putExtra(MainActivity.EXTRA_BOOT, true)
                 .setAction(Installer.ACTION)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                         | Intent.FLAG_GRANT_READ_URI_PERMISSION);

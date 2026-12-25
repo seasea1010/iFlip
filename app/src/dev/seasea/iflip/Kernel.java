@@ -535,6 +535,20 @@ final class Kernel {
     }
 
     /**
+     * Whether a guest system is running now: the one this app process started, while its
+     * first process lives, or one an earlier app process started, while its panel link
+     * still answers (the reconnect case boot finds). A dead first process is not running
+     * even if a surviving child still answers the panel: boot would end that child and
+     * start fresh, so callers must not take it for a system to reconnect to.
+     * Not on the main thread: panelAnswers connects to a socket.
+     */
+    static boolean isRunning(Context c) {
+        Process p = process;  // one read: a device switch clears the field meanwhile
+        if (p != null) return p.isAlive();
+        return panelAnswers(c);
+    }
+
+    /**
      * The last word the log has on why a boot ended: the guest process that trapped or was
      * signalled (ikernel writes "guest breakpoint", or launchd "exits, status"), a panic, an
      * abort. Null when the end of the log says nothing of the kind. Only the end: a boot that

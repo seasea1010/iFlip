@@ -3,7 +3,7 @@
 package dev.seasea.iflip;
 
 import android.Manifest;
-import android.app.Activity;
+import androidx.appcompat.app.AppCompatActivity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -34,9 +34,10 @@ import java.util.Locale;
  * The first-run guide: what a user who has only this app needs before iOS starts. This
  * device (can it run iOS at all), its GPU, Android's limits on an app's processes, the
  * firmware (downloaded from Apple's servers, DownloadService) and what the first start is
- * like. MainActivity opens it while Setup.needed says so.
+ * like. HomeActivity and MainActivity open it while Setup.needed says so, and
+ * finishing it returns to HomeActivity: the guest starts from there, not from here.
  */
-public final class SetupActivity extends Activity {
+public final class SetupActivity extends AppCompatActivity {
     private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, FIRST_BOOT }
 
     /** An extra: the guide starts at the firmware step (a device whose system Settings deleted). */
@@ -328,7 +329,7 @@ public final class SetupActivity extends Activity {
                 switching = false;
                 if (isFinishing() || isDestroyed()) return;
                 if (!Setup.needed(app)) {  // set up already: the app opens as it
-                    startActivity(new Intent(app, MainActivity.class)
+                    startActivity(new Intent(app, HomeActivity.class)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
                     finish();
                 } else {
@@ -497,9 +498,12 @@ public final class SetupActivity extends Activity {
                 .setPositiveButton(R.string.gpu_cpu_confirm, (d, which) -> {
                     Gpu.chooseCpu(this, true);
                     if (bootRefused()) {
-                        // A system that was set up and in use: it starts, with no more of the
-                        // guide to go through, which was gone through when it was installed.
-                        startActivity(new Intent(this, MainActivity.class));
+                        // A system that was set up and in use: home, to start it there, with
+                        // no more of the guide to go through, which was gone through when
+                        // it was installed.
+                        startActivity(new Intent(this, HomeActivity.class)
+                                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                        | Intent.FLAG_ACTIVITY_SINGLE_TOP));
                         finish();
                         return;
                     }
@@ -623,7 +627,9 @@ public final class SetupActivity extends Activity {
         } else if (bootRefused() && Kernel.hasFirmware(this)) {
             next.setText(words(getText(R.string.first_boot_start)));
             next.setOnClickListener(v -> {
-                startActivity(new Intent(this, MainActivity.class));
+                startActivity(new Intent(this, HomeActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP));
                 finish();
             });
             // The check runs without a display. Keep a way out if full boots keep failing.
@@ -923,7 +929,9 @@ public final class SetupActivity extends Activity {
         next.setEnabled(firmware);
         next.setOnClickListener(v -> {
             Setup.markDone(this);
-            startActivity(new Intent(this, MainActivity.class));
+            startActivity(new Intent(this, HomeActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             finish();
         });
     }
