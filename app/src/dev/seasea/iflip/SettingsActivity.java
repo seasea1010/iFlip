@@ -2,7 +2,7 @@
 
 package dev.seasea.iflip;
 
-import android.app.Activity;
+import androidx.appcompat.app.AppCompatActivity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -45,7 +45,7 @@ import java.util.List;
  * GitHub, about the app, and the licenses. A task of its
  * own (AndroidManifest.xml), so that opening it leaves iOS's where it is.
  */
-public final class SettingsActivity extends Activity {
+public final class SettingsActivity extends AppCompatActivity {
     private enum Page { MAIN, DEVICE, DISPLAY, CONTROLS, APPS, HARDWARE, LANGUAGE, SUPPORT, ABOUT, LICENSES, TEXT, MAC_DESKTOP }
 
     private Ui ui;
@@ -78,7 +78,7 @@ public final class SettingsActivity extends Activity {
     private android.animation.ValueAnimator revealAnim;
     private View revealTarget;
     private android.graphics.drawable.Drawable revealRestoreBg;
-    private android.widget.Switch rebuildIcons;
+    private android.widget.CompoundButton rebuildIcons;
     private Boolean padZoomShown;  // the routing the iPad switch shows, so a resume can re-read it
     private String lastMacDisplayDesc = "";
     private ImageView back;
@@ -318,7 +318,7 @@ public final class SettingsActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle saved) {
-        if (ThemePrefs.monet(this)) setTheme(R.style.Theme_Idroid_Monet);
+        if (ThemePrefs.monet(this)) setTheme(R.style.Theme_Iflip_Monet);
         super.onCreate(saved);
         appliedModel = Device.current(this).model;
         WindowBrightness.apply(this);
@@ -1748,6 +1748,7 @@ public final class SettingsActivity extends Activity {
         if (current == Device.PHONE) {
             row(g, getString(R.string.nav_title), getString(R.string.nav_detail), v -> {
                 startActivity(new android.content.Intent(this, MainActivity.class)
+                        .putExtra(MainActivity.EXTRA_BOOT, true)
                         .setAction(GuestQuickActions.ACTION)
                         .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
                                 | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -2407,6 +2408,7 @@ public final class SettingsActivity extends Activity {
                         Kernel.restart(app);
                         runOnUiThread(() -> {
                             startActivity(new android.content.Intent(app, MainActivity.class)
+                                    .putExtra(MainActivity.EXTRA_BOOT, true)
                                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
                                             | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
                             finish();
@@ -2472,6 +2474,7 @@ public final class SettingsActivity extends Activity {
                         Kernel.switchTo(app, d);
                         runOnUiThread(() -> {
                             startActivity(new android.content.Intent(app, MainActivity.class)
+                                    .putExtra(MainActivity.EXTRA_BOOT, true)
                                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
                                             | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
                             finish();
@@ -2546,6 +2549,7 @@ public final class SettingsActivity extends Activity {
                                 // is still there to boot, as after a switch.
                                 android.content.Intent open = d.installed(app)
                                         ? new android.content.Intent(app, MainActivity.class)
+                                                .putExtra(MainActivity.EXTRA_BOOT, true)
                                         : new android.content.Intent(app, SetupActivity.class).putExtra(SetupActivity.FIRMWARE_STEP, true);
                                 startActivity(open.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
                                         | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
@@ -3274,6 +3278,7 @@ public final class SettingsActivity extends Activity {
 
     private void openMainActivity() {
         startActivity(new Intent(this, MainActivity.class)
+                .putExtra(MainActivity.EXTRA_BOOT, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_ACTIVITY_CLEAR_TOP
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP));
@@ -3281,6 +3286,7 @@ public final class SettingsActivity extends Activity {
 
     private void reopenMainActivityAfterRestart() {
         startActivity(new Intent(this, MainActivity.class)
+                .putExtra(MainActivity.EXTRA_BOOT, true)
                 .setAction(MainActivity.ACTION_MAC_RESTARTED)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
     }

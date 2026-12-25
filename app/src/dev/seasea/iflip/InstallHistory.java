@@ -42,7 +42,7 @@ final class InstallHistory {
         progress = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
         progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ui.accent));
-        dialog = new Dialog(a, R.style.Idroid_Dialog);
+        dialog = new Dialog(a, R.style.Iflip_Dialog);
     }
 
     private int dp(int n) { return Math.round(n * scale); }

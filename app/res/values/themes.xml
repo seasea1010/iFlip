@@ -1,30 +1,71 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <!-- The panel: black, the whole screen. It still hosts dialogs (restart, network check),
-         so give them the same theme the settings use instead of the old black theme's default. -->
+         so give them the same theme the settings use instead of the old black theme's default.
+         The panel itself is deliberately not a Material theme: it is the iOS screen, and
+         DynamicColors is kept off it (see IflipApp). Dialogs shown from it wrap their
+         context in Theme.Iflip, so they still come out Material. -->
     <style name="Panel" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
-        <item name="android:alertDialogTheme">@style/Idroid.Dialog</item>
-        <item name="android:dialogTheme">@style/Idroid.Dialog</item>
+        <item name="android:alertDialogTheme">@style/Iflip.Dialog</item>
+        <item name="android:dialogTheme">@style/Iflip.Dialog</item>
     </style>
 
-    <!-- The settings and the first-run guide: black with the app's palette, and the app's own
-         dialog style. Widgets the screens create by hand (Switch, SeekBar, ProgressBar,
-         AlertDialog) take their colours from here, so none falls back to the system's accent. -->
-    <style name="Theme.Iflip" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/bg</item>
-        <item name="android:colorBackground">@color/bg</item>
-        <item name="android:statusBarColor">@color/bg</item>
-        <item name="android:navigationBarColor">@color/bg</item>
-        <item name="android:colorPrimary">@color/bg</item>
-        <item name="android:colorPrimaryDark">@color/bg</item>
-        <item name="android:colorAccent">@color/accent</item>
-        <item name="android:colorControlActivated">@color/accent</item>
-        <item name="android:colorControlNormal">@color/text_secondary</item>
-        <item name="android:textColorPrimary">@color/text_primary</item>
-        <item name="android:textColorSecondary">@color/text_secondary</item>
-        <item name="android:alertDialogTheme">@style/Idroid.Dialog</item>
+    <!-- The settings, the first-run guide and the home screen: real Material 3 (Material
+         Components), DayNight so the system dark/light choice and ThemePrefs' explicit
+         override both land here. The colour roles below are the static fallback palette
+         (the app's green, from colors.xml / values-notnight/colors.xml) used when dynamic
+         colour is off or unavailable; when it is on (the default), DynamicColors overlays
+         the wallpaper palette on top of these roles at runtime (IflipApp), which is the
+         Theme.Material3.DynamicColors.DayNight behaviour without making the user's
+         dynamic-colour toggle meaningless. Everything that draws by hand resolves these
+         roles through ThemePrefs, so both palettes reach it. -->
+    <style name="Theme.Iflip" parent="@style/Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">@color/on_accent</item>
+        <item name="colorPrimaryContainer">@color/accent_container</item>
+        <item name="colorOnPrimaryContainer">@color/text_primary</item>
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorOnSecondary">@color/on_accent</item>
+        <item name="colorSecondaryContainer">@color/accent_container</item>
+        <item name="colorOnSecondaryContainer">@color/text_primary</item>
+        <item name="colorTertiary">@color/accent</item>
+        <item name="colorOnTertiary">@color/on_accent</item>
+        <item name="colorSurface">@color/bg</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorSurfaceVariant">@color/card</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="colorSurfaceContainerLowest">@color/bg</item>
+        <item name="colorSurfaceContainerLow">@color/bg</item>
+        <item name="colorSurfaceContainer">@color/card</item>
+        <item name="colorSurfaceContainerHigh">@color/dialog_input_fill</item>
+        <item name="colorSurfaceContainerHighest">@color/dialog_input_fill</item>
+        <item name="colorOutline">@color/text_secondary</item>
+        <item name="colorOutlineVariant">@color/line</item>
+        <item name="colorError">@color/error</item>
+        <item name="android:colorBackground">?attr/colorSurface</item>
+        <item name="android:windowBackground">?attr/colorSurface</item>
+        <item name="android:statusBarColor">?attr/colorSurface</item>
+        <item name="android:navigationBarColor">?attr/colorSurface</item>
+        <item name="android:colorPrimary">?attr/colorPrimary</item>
+        <item name="android:colorPrimaryDark">?attr/colorSurface</item>
+        <item name="android:colorAccent">?attr/colorPrimary</item>
+        <item name="android:colorControlActivated">?attr/colorPrimary</item>
+        <item name="android:colorControlNormal">?attr/colorOnSurfaceVariant</item>
+        <item name="android:textColorPrimary">?attr/colorOnSurface</item>
+        <item name="android:textColorSecondary">?attr/colorOnSurfaceVariant</item>
+        <item name="android:alertDialogTheme">@style/Iflip.Dialog</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Iflip.MaterialAlertDialog</item>
     </style>
 
-    <!-- Fallback alias on API < 31 where Monet wallpaper colors are unavailable. -->
+    <!-- MaterialAlertDialogBuilder's overlay: the stock Material 3 dialog (28dp corners,
+         surfaceContainerHigh) with no extra tinting, so dynamic colour shows through. -->
+    <style name="ThemeOverlay.Iflip.MaterialAlertDialog"
+        parent="@style/ThemeOverlay.Material3.MaterialAlertDialog" />
+
+    <!-- Kept as plain aliases of Theme.Iflip: dynamic colour now arrives via the
+         DynamicColors overlay (IflipApp) instead of a separate system-colour theme, but
+         existing setTheme(R.style.Theme_Iflip_Monet) call sites keep working unchanged.
+         -->
     <style name="Theme.Iflip.Monet" parent="@style/Theme.Iflip" />
 </resources>

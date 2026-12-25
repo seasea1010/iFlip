@@ -5,11 +5,26 @@ package dev.seasea.iflip;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.util.TypedValue;
+
+import androidx.appcompat.app.AppCompatDelegate;
 
 /**
- * User-selected appearance. The framework activities are not AppCompat, so an explicit
- * light/dark choice is applied by overriding the activity configuration in
- * {@link #wrap(Context)}; resource qualifiers and {@code getColor()} then agree.
+ * User-selected appearance: system/light/dark plus dynamic colour (Monet, on by default).
+ *
+ * <p>Night mode has three consumers that must agree, and this class keeps them in sync:
+ * AppCompatDelegate (AppCompatActivity screens), the configuration override in
+ * {@link #wrap(Context)} (plain activities such as the panel, resource qualifiers such as
+ * values-notnight, and {@code getColor()} fallbacks), and the Material DayNight theme,
+ * which simply reads the resulting uiMode. {@link #setMode} persists the choice and pushes
+ * it into AppCompatDelegate; {@code IflipApp} re-applies it at process start. Because both
+ * overrides then carry the same night bits, an AppCompatActivity wrapping an already
+ * wrapped base context is a no-op rather than a fight.
+ *
+ * <p>Colours resolve from the Material 3 theme roles of the given context, so the
+ * DynamicColors overlay (wallpaper palette) reaches hand-drawn UI too. A context without
+ * a Material theme (the panel, the application) falls back to the static palette in
+ * colors.xml / values-notnight/colors.xml.
  */
 final class ThemePrefs {
     static final int SYSTEM = 0;
@@ -29,75 +44,95 @@ final class ThemePrefs {
 
     static void setMode(Context context, int mode) {
         prefs(context).edit().putInt(KEY, mode).apply();
+        // Keep AppCompatDelegate on the same choice as wrap(). Note this recreates running
+        // AppCompatActivities immediately when the mode actually changes, so callers do not
+        // need their own recreate() for the theme change itself.
+        AppCompatDelegate.setDefaultNightMode(nightMode(mode));
     }
 
-    /** Optional Android 12+ Monet wallpaper palette; defaults to the original green theme. */
+    /** The stored choice as an AppCompatDelegate night mode, for IflipApp at startup. */
+    static int nightMode(Context context) {
+        return nightMode(mode(context));
+    }
+
+    private static int nightMode(int mode) {
+        switch (mode) {
+            case LIGHT:
+                return AppCompatDelegate.MODE_NIGHT_NO;
+            case DARK:
+                return AppCompatDelegate.MODE_NIGHT_YES;
+            default:
+                return AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
+        }
+    }
+
+    /** Dynamic colour (Monet wallpaper palette): on by default, Android 12+ only. */
     static boolean monet(Context context) {
         return android.os.Build.VERSION.SDK_INT >= 31
-                && WatchSettings.flag(context, KEY_MONET, false);
+                && WatchSettings.flag(context, KEY_MONET, true);
     }
 
     static void setMonet(Context context, boolean enabled) {
         prefs(context).edit().putBoolean(KEY_MONET, enabled).apply();
     }
 
-    private static int pick(Context c, int defRes, int monetDark, int monetLight) {
-        if (!monet(c)) return c.getColor(defRes);
-        return c.getColor(isDark(c) ? monetDark : monetLight);
+    /**
+     * A Material colour role of {@code c}'s theme (dynamic colour included), or the static
+     * palette colour when the theme has no such role.
+     */
+    private static int role(Context c, int attr, int fallbackRes) {
+        TypedValue value = new TypedValue();
+        if (c.getTheme().resolveAttribute(attr, value, true)) {
+            if (value.type >= TypedValue.TYPE_FIRST_COLOR_INT
+                    && value.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+                return value.data;
+            }
+            if (value.resourceId != 0) return c.getColor(value.resourceId);
+        }
+        return c.getColor(fallbackRes);
     }
 
     static int bg(Context c) {
-        return pick(c, R.color.bg,
-                android.R.color.system_neutral1_1000, android.R.color.system_neutral1_50);
+        return role(c, com.google.android.material.R.attr.colorSurface, R.color.bg);
     }
 
     static int card(Context c) {
-        return pick(c, R.color.card,
-                android.R.color.system_neutral1_900, android.R.color.system_neutral1_0);
+        return role(c, com.google.android.material.R.attr.colorSurfaceContainer, R.color.card);
     }
 
     static int line(Context c) {
-        return pick(c, R.color.line,
-                android.R.color.system_neutral2_700, android.R.color.system_neutral2_200);
+        return role(c, com.google.android.material.R.attr.colorOutlineVariant, R.color.line);
     }
 
     static int textPrimary(Context c) {
-        return pick(c, R.color.text_primary,
-                android.R.color.system_neutral1_50, android.R.color.system_neutral1_900);
+        return role(c, com.google.android.material.R.attr.colorOnSurface, R.color.text_primary);
     }
 
     static int textSecondary(Context c) {
-        return pick(c, R.color.text_secondary,
-                android.R.color.system_neutral2_200, android.R.color.system_neutral2_600);
+        return role(c, com.google.android.material.R.attr.colorOnSurfaceVariant,
+                R.color.text_secondary);
     }
 
     static int accent(Context c) {
-        return pick(c, R.color.accent,
-                android.R.color.system_accent1_200, android.R.color.system_accent1_600);
+        return role(c, androidx.appcompat.R.attr.colorPrimary, R.color.accent);
     }
 
     static int onAccent(Context c) {
-        double lum = android.graphics.Color.luminance(accent(c));
-        double whiteContrast = 1.05 / (lum + 0.05);
-        double blackContrast = (lum + 0.05) / 0.05;
-        return whiteContrast >= blackContrast
-                ? android.graphics.Color.WHITE
-                : android.graphics.Color.BLACK;
+        return role(c, com.google.android.material.R.attr.colorOnPrimary, R.color.on_accent);
     }
 
     static int ok(Context c) {
-        return pick(c, R.color.ok,
-                android.R.color.system_accent1_200, android.R.color.system_accent1_600);
+        // Material 3 has no success role; ok/info have always shared the accent here.
+        return role(c, androidx.appcompat.R.attr.colorPrimary, R.color.ok);
     }
 
     static int info(Context c) {
-        return pick(c, R.color.info,
-                android.R.color.system_accent1_200, android.R.color.system_accent1_600);
+        return role(c, androidx.appcompat.R.attr.colorPrimary, R.color.info);
     }
 
     static int inputFill(Context c) {
-        return pick(c, R.color.dialog_input_fill,
-                android.R.color.system_neutral1_800, android.R.color.system_neutral1_100);
+        return role(c, com.google.android.material.R.attr.colorSurfaceContainerHighest,
+                R.color.dialog_input_fill);
     }
 
     static boolean isDark(Context context) {
@@ -113,7 +148,11 @@ final class ThemePrefs {
         if (mode == SYSTEM) return base;
 
         // Start from an empty override so density, screen size, keyboard and other
-        // configuration changes keep propagating from the system/base context.
+        // configuration changes keep propagating from the system/base context. This stays
+        // even with AppCompatActivity screens: the panel and other plain activities, the
+        // values-notnight qualifiers and getColor() fallbacks read uiMode from here, and
+        // setMode keeps AppCompatDelegate on the identical value, so the delegate wrapping
+        // this context again changes nothing.
         Configuration override = new Configuration();
         int baseUiMode = base.getResources().getConfiguration().uiMode;
         override.uiMode = (baseUiMode & Configuration.UI_MODE_TYPE_MASK)
