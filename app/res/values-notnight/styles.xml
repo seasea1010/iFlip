@@ -11,7 +11,7 @@
         <item name="android:textColorPrimary">@color/text_primary</item>
         <item name="android:textColorSecondary">@color/text_secondary</item>
         <item name="android:backgroundDimAmount">0.32</item>
-        <item name="android:textAppearanceMedium">@style/Text.Idroid.DialogMessage</item>
+        <item name="android:textAppearanceMedium">@style/Text.Iflip.DialogMessage</item>
         <item name="android:buttonBarButtonStyle">@style/Widget.Idroid.Dialog.Button</item>
     </style>
     <style name="Animation.Idroid.Sheet" parent="@android:style/Animation.Dialog">

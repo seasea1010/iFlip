@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
+  <img src="assets/iflip-logo.svg" alt="iDroid" width="96" height="96">
 </p>
 
 <h1 align="center">iDroid</h1>

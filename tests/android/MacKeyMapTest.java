@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package dev.seasea.iflip;
 
 public final class MacKeyMapTest {
     private static void check(boolean cond, String msg) {

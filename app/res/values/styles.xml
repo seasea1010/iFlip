@@ -3,31 +3,31 @@
     <!-- The text roles of the settings and the first-run guide. Sizes match what the screens
          drew by hand before; naming them lets both use one set. parent="" keeps aapt from
          reading the dotted name as an implicit parent style. -->
-    <style name="Text.Idroid.Title" parent="">
+    <style name="Text.Iflip.Title" parent="">
         <item name="android:textSize">28sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/text_primary</item>
     </style>
-    <style name="Text.Idroid.Section" parent="">
+    <style name="Text.Iflip.Section" parent="">
         <item name="android:textSize">12.5sp</item>
         <item name="android:textColor">@color/text_secondary</item>
     </style>
-    <style name="Text.Idroid.Body" parent="">
+    <style name="Text.Iflip.Body" parent="">
         <item name="android:textSize">16sp</item>
         <item name="android:textColor">@color/text_primary</item>
     </style>
-    <style name="Text.Idroid.Row" parent="">
+    <style name="Text.Iflip.Row" parent="">
         <item name="android:textSize">16sp</item>
         <item name="android:textColor">@color/text_primary</item>
     </style>
-    <style name="Text.Idroid.Detail" parent="">
+    <style name="Text.Iflip.Detail" parent="">
         <item name="android:textSize">12.5sp</item>
         <item name="android:textColor">@color/text_secondary</item>
     </style>
 
     <!-- Dialog body and choice rows. The alert message and the list items both inherit
          textAppearanceMedium in the framework layout. -->
-    <style name="Text.Idroid.DialogMessage" parent="@android:style/TextAppearance.Material.Body1">
+    <style name="Text.Iflip.DialogMessage" parent="@android:style/TextAppearance.Material.Body1">
         <item name="android:textSize">@dimen/dialog_message_size</item>
         <item name="android:textColor">@color/dialog_message</item>
         <item name="android:lineSpacingMultiplier">1.4</item>
@@ -48,7 +48,7 @@
 
     <!-- Every dialog the app shows, in the app's own dark card rather than the device's
          default (which follows the system and is light on a light-themed phone). Applied both
-         as Theme.Idroid's alertDialogTheme and explicitly by Dialogs.builder, so the
+         as Theme.Iflip's alertDialogTheme and explicitly by Dialogs.builder, so the
          full-screen Panel theme's dialogs match the settings ones. -->
     <style name="Animation.Idroid.Dialog" parent="@android:style/Animation.Dialog">
         <item name="android:windowEnterAnimation">@anim/dialog_enter</item>
@@ -71,7 +71,7 @@
         <item name="android:textColorPrimary">@color/text_primary</item>
         <item name="android:textColorSecondary">@color/text_secondary</item>
         <item name="android:backgroundDimAmount">0.4</item>
-        <item name="android:textAppearanceMedium">@style/Text.Idroid.DialogMessage</item>
+        <item name="android:textAppearanceMedium">@style/Text.Iflip.DialogMessage</item>
         <item name="android:buttonBarButtonStyle">@style/Widget.Idroid.Dialog.Button</item>
     </style>
     <style name="Animation.Idroid.Sheet" parent="@android:style/Animation.Dialog">

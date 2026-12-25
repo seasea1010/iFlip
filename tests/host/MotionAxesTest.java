@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package dev.seasea.iflip;
 
 /** Host JVM checks for motion sampling and display-frame conversion. */
 public final class MotionAxesTest {

@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <!-- Optional Android 12+ Monet wallpaper palette (light mode). Opt-in via ThemePrefs.monet(). -->
-    <style name="Theme.Idroid.Monet" parent="@style/Theme.Idroid">
+    <style name="Theme.Iflip.Monet" parent="@style/Theme.Iflip">
         <item name="android:windowBackground">@android:color/system_neutral1_50</item>
         <item name="android:colorBackground">@android:color/system_neutral1_50</item>
         <item name="android:statusBarColor">@android:color/system_neutral1_50</item>
