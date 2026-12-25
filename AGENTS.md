@@ -64,8 +64,8 @@ emulation:
   `scripts/gpu-sources.sh save` to export the patches and update `series`
   ([gpu/README.md](gpu/README.md), "The patches"). Never commit anything under `work/` or
   `build/`.
-- **Android app execution model.** `app/` (`dev.seasea.iflip`) is plain Java with no Gradle
-  (`scripts/build-apk.sh`). The app itself can only execute binaries packaged as native
+- **Android app execution model.** `app/` (`dev.seasea.iflip`) is plain Java built with Gradle + Material Components
+  (iFlip change; `scripts/build-apk.sh` stages the native/guest parts and runs Gradle). The app itself can only execute binaries packaged as native
   libraries (`lib/arm64/lib*.so`); however, `adb shell run-as dev.seasea.iflip` can execute
   binaries placed in `files/dev/` for fast iteration without rebuilding the APK.
 
@@ -74,7 +74,7 @@ emulation:
 | Path | Role |
 | --- | --- |
 | `kernel/` | `ikernel` (C++20 static arm64 binary): traps, BSD, Mach/IPC/MIG, VM, IOKit, IOSurface, host links; `kernel/gen/` holds generated tables |
-| `app/` | Android app (`dev.seasea.iflip`, plain Java + JNI, no Gradle): setup guide, boot, screen/display relay, touch, audio, IPA installer |
+| `app/` | Android app (`dev.seasea.iflip`, plain Java + JNI, Gradle + Material): home screen, setup guide, boot, screen/display relay, touch, audio, IPA installer |
 | `gpu/` | Hardware rendering: `gpu-host`, patches to `reims-vgpu`/`metal2vulkan`, iOS Metal bundle compat stubs, device records, GPU tests & perf scripts |
 | `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): HEVC encoder for screen mirroring (`guest/airplay/`), speaker audio and haptics plugin (`guest/audio/`), Camera2 capture provider (`guest/camera/`), mobile signal in the status bar (`guest/cellular/`), clipboard helper (`guest/clipboard/`), IPv4 DNS bridge (`guest/dns/`), GameController HID feedback plugin (`guest/gamepad/`), IPA installer daemon (`guest/installer/`), location daemon (`guest/location/`), Maps widget snapshot adapter (`guest/maps/`), Core Motion from host sensors (`guest/panel/`), IPA share sheet and Android Files provider (`guest/share/`) |
 | `tools/fwprep/` | Firmware preparation tool (Go + cgo LZFSE), built for both Android and host |
@@ -83,7 +83,6 @@ emulation:
 | `scripts/` | Build, deploy, boot, test, and symbolication scripts (`device.sh` defines `IDROID_TARGET`) |
 | `tests/` | `tests/guest/` (arm64e iOS self-checking tests), `tests/abi/` (programs run on both XNU and ikernel, whose records must agree) and `tests/host/` (ikernel unit tests on device) |
 | `docs/` | Developer documentation (`architecture.md`, `building.md`, `development.md`, `gpu/`) |
-| `site/` | Project website ([idroid.run](https://idroid.run/)), built by `scripts/build-site.py` (English and `/zh/`, download page and release notes from GitHub's releases) |
 | `spikes/` | Host capability probes (`p0probe.c`) and Camera2 stream smoke test (`camera/`) |
 | `work/`, `build/` | Git-ignored working files (firmware, rootfs, `work/src/` reference repos) and build outputs |
 
@@ -107,9 +106,8 @@ scripts/build-dns.sh                # DNS bridge for Network.framework -> build/
 scripts/build-installer.sh          # IPA installer, Maps widget, share/Files, sensors -> build/guest-installer
 scripts/build-location.sh           # location daemon -> build/guest-location
 scripts/build-cellular.sh           # mobile signal in the status bar -> build/guest-cellular
-scripts/build-apk.sh                # Android APK -> build/apk/idroid.apk
+scripts/build-apk.sh                # Android APK -> build/apk/iflip.apk (Gradle; JDK 21)
 scripts/build-guest.sh              # tests/guest -> build/guest (needs iOS SDK)
-scripts/build-site.py               # idroid.run -> build/site (python3 -m http.server -d build/site)
 
 # Test & debug
 scripts/test-guest.sh [test...]     # self-checking guest + host tests
