@@ -63,10 +63,10 @@
 #pragma once
 #include <stdint.h>
 
-#define IDROID_DISPLAY_LINK_NAME "idroid-display"
+#define IDROID_DISPLAY_LINK_NAME "dev.seasea.iflip.display"
 // Only the concurrent companion uses a second endpoint. Standalone watchOS,
 // the shell and other guests continue to use the original display link.
-#define IDROID_COMPANION_DISPLAY_NAME "idroid-display-watch"
+#define IDROID_COMPANION_DISPLAY_NAME "dev.seasea.iflip.display-watch"
 #define IDROID_COMPANION_DISPLAY_ENV "IDROID_COMPANION_DISPLAY"
 
 enum {

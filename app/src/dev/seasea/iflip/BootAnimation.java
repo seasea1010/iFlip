@@ -113,6 +113,6 @@ final class BootAnimation {
     }
 
     private static float ring(float dt, float damping, float speed) {
-        return dt < 0 || dt > 0.8f ? 0 : (float) Math.exp(-damping * dt) * Math.cos(speed * dt);
+        return dt < 0 || dt > 0.8f ? 0 : (float) (Math.exp(-damping * dt) * Math.cos(speed * dt));
     }
 }

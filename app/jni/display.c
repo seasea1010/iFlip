@@ -40,7 +40,7 @@
 
 #include "../../kernel/display_link.h"
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iDroid", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iFlip", __VA_ARGS__)
 
 enum { kBuffers = 16 };
 struct Buffer {
@@ -1364,7 +1364,7 @@ JNIEXPORT void JNICALL Java_dev_seasea_iflip_DisplayLink_setSurface(JNIEnv* env,
     }
     if (!new_parent) {
       new_window = ANativeWindow_fromSurface(env, surface);
-      if (new_window) new_parent = ASurfaceControl_createFromWindow(new_window, "iDroid panel host");
+      if (new_window) new_parent = ASurfaceControl_createFromWindow(new_window, "iFlip panel host");
       if (new_parent) new_owned = 1;
       else if (new_window) { ANativeWindow_release(new_window); new_window = NULL; }
     }
@@ -1434,7 +1434,7 @@ JNIEXPORT void JNICALL Java_dev_seasea_iflip_DisplayLink_setSurface(JNIEnv* env,
     g_layer_shown = 0;
     g_hidden = 0;
     if (new_parent) {
-      ASurfaceControl* control = ASurfaceControl_create(new_parent, "iDroid panel");
+      ASurfaceControl* control = ASurfaceControl_create(new_parent, "iFlip panel");
       if (control) {
         g_layer = calloc(1, sizeof *g_layer);
         g_layer->control = control;

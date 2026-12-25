@@ -119,7 +119,7 @@ final class LogShare {
     static synchronized File archive(File dir, Contents contents) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no " + dir);
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        File zip = File.createTempFile("idroid-logs-" + stamp + "-", ".zip", dir);
+        File zip = File.createTempFile("iflip-logs-" + stamp + "-", ".zip", dir);
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
             contents.write(out);
         } catch (IOException | RuntimeException e) {
@@ -130,7 +130,7 @@ final class LogShare {
         File[] files = dir.listFiles();
         if (files != null) for (File f : files) {
             String name = f.getName();
-            if (f.equals(zip) || !name.startsWith("idroid-logs-") || !name.endsWith(".zip")) continue;
+            if (f.equals(zip) || (!name.startsWith("iflip-logs-") && !name.startsWith("idroid-logs-")) || !name.endsWith(".zip")) continue;
             if (previous == null || f.equals(lastArchive)
                     || (!previous.equals(lastArchive) && f.lastModified() > previous.lastModified())) {
                 if (previous != null) previous.delete();

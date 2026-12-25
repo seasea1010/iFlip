@@ -425,6 +425,11 @@ final class PanelLink {
     }
 
     private void readFrame(DataInputStream in, int width, int height) throws IOException {
+        // A corrupt or hostile peer must not make us allocate hundreds of MB:
+        // the largest real panel is a few megapixels, so cap well above that.
+        if (width <= 0 || height <= 0 || (long) width * height > 16_000_000L) {
+            throw new IOException("implausible frame size " + width + "x" + height);
+        }
         int size = width * height * 4;
         ByteBuffer pixels = frameBuffer;
         if (pixels == null) pixels = spare.get();
