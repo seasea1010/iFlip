@@ -350,7 +350,8 @@ jobs:
       - name: APK
         id: apk
         run: |
-          scripts/build-apk.sh | tee build/apk.log
+          set -o pipefail
+          scripts/build-apk.sh 2>&1 | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
           unzip -p build/apk/iflip.apk assets/airplay/H264H7.videoencoder |
