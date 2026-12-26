@@ -1,9 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- iFlip's own mark in one colour: a flip phone opening, an apple on its lower half. -->
+<!-- iFlip's own mark in one colour: two panels opening around a hinge, seen from the side. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#000000" android:pathData="M34,14h40a8,8 0 0 1 8,8v26H26V22a8,8 0 0 1 8,-8zM26,56h56v30a8,8 0 0 1 -8,8H34a8,8 0 0 1 -8,-8z"/>
+    <group
+        android:pivotX="38"
+        android:pivotY="54"
+        android:rotation="-32">
+        <path
+            android:fillColor="#000000"
+            android:pathData="M38,44.5h42a6,6 0 0 1 6,6v7a6,6 0 0 1 -6,6H38z" />
+    </group>
+    <group
+        android:pivotX="38"
+        android:pivotY="54"
+        android:rotation="32">
+        <path
+            android:fillColor="#000000"
+            android:pathData="M38,44.5h42a6,6 0 0 1 6,6v7a6,6 0 0 1 -6,6H38z" />
+    </group>
+    <path
+        android:fillColor="#000000"
+        android:pathData="M30.5,54a7.5,7.5 0 1,0 15,0a7.5,7.5 0 1,0 -15,0z" />
 </vector>
