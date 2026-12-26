@@ -221,14 +221,17 @@ done
 # Only the runtime jar carries the real resource ids: the compile-time jar's
 # fields are placeholders (all zero), which would make every id compare equal.
 # Pick the jar whose R$string actually assigns 0x7f...... ids, by looking.
-for rjar in $(find app/build/intermediates -path '*r_class_jar*' -name '*.jar'); do
+for rjar in $(find app/build -name '*.jar'); do
+  unzip -l "$rjar" 'dev/seasea/iflip/R$string.class' >/dev/null 2>&1 || continue
   rm -rf build/apk/rcheck && mkdir -p build/apk/rcheck
   unzip -q -o "$rjar" 'dev/seasea/iflip/R*.class' -d build/apk/rcheck 2>/dev/null || continue
   if javap -c -p -constants -classpath build/apk/rcheck dev.seasea.iflip.R\$string 2>/dev/null |
        grep -qE 'int 213[0-9]{7}'; then
+    echo "build-apk.sh: host-test R class from $rjar"
     cp -R build/apk/rcheck/. build/apk/classes/
     break
   fi
+  echo "build-apk.sh: $rjar holds only placeholder R ids, skipping it"
 done
 rm -rf build/apk/rcheck
 if [ ! -f build/apk/classes/dev/seasea/iflip/R.class ]; then
