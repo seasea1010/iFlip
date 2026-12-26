@@ -63,6 +63,7 @@ public final class HomeActivity extends AppCompatActivity {
     private boolean settingToggle;
     private TextView profileDetail;
     private TextView profileNote;
+    private GuestMemoryLimitControl memoryLimit;
     private LinearLayout checks;
     private MaterialButton safeButton;
     private MaterialButton logsButton;
@@ -249,6 +250,17 @@ public final class HomeActivity extends AppCompatActivity {
                 com.google.android.material.R.style.TextAppearance_Material3_BodySmall,
                 getString(R.string.profile_note));
         profileBody.addView(profileNote, rowParams(8));
+
+        // The guest memory soft limit, beside the profile it complements: the same
+        // control Settings shows, over the same preference.
+        MaterialCardView memoryCard = card(root, 16);
+        LinearLayout memoryBody = column(20);
+        memoryCard.addView(memoryBody);
+        memoryBody.addView(text(
+                com.google.android.material.R.style.TextAppearance_Material3_TitleLarge,
+                getString(R.string.guest_memory_title)));
+        memoryLimit = new GuestMemoryLimitControl(this, 0);
+        memoryBody.addView(memoryLimit.view(), rowParams(10));
 
         // The device check.
         MaterialCardView checksCard = card(root, 16);
@@ -471,6 +483,10 @@ public final class HomeActivity extends AppCompatActivity {
             detail.append("\n").append(getString(R.string.profile_downgrade_count, s.downgrades));
         }
         profileDetail.setText(detail);
+
+        // Re-read the limit (Settings may have changed it) and whether a change
+        // now would only apply at the next start.
+        memoryLimit.refresh(s.status == Status.RUNNING);
 
         buildChecks(s);
         schedulePoll();

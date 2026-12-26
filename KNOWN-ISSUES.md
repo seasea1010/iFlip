@@ -100,7 +100,7 @@ no issue.
 | --- | --- |
 | LSE atomics | Older cores such as Cortex-A73/A53 (the Snapdragon 685's) lack them and **will not be supported**: iOS has about a million of these instructions, and doing them in software would make it too slow (#17). |
 | Linux 5.13 or later, or a 5.10 kernel with the PAC key-control prctl backported (e.g. Android 5.10 GKI). Linux 4.19+ where the processor has no PAuth | Only a system update from the maker can bring a newer kernel; an app cannot (#33). |
-| 6 GB of memory for iOS, 8 GB recommended | The guide lets you continue with less. Support for 4 GB is experimental. Enable memory expansion if available. Android may stop iOS when memory runs low. |
+| 6 GB of memory for iOS, 8 GB recommended | The guide lets you continue with less. Support for 4 GB is experimental. Enable memory expansion if available. Android may stop iOS when memory runs low. iFlip additionally defaults to a 3 GB guest memory soft limit on hosts with at most 8 GB (home screen / Settings → Device): the guest is told it has 3 GB and trims earlier, which does not lower this host floor — the limit is soft, not a hard cap, and safe mode starts without it. |
 | 50 GB of free storage | |
 
 Processors without `paca`/`pacg` (such as the Dimensity 9500): #68 removed that requirement in

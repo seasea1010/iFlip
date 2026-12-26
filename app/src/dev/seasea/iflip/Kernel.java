@@ -399,6 +399,15 @@ final class Kernel {
             String hole = device == Device.PHONE && (display != null || !PhoneDisplay.panel(extra))
                     ? Device.cameraHole(c, display) : null;
             if (hole != null) builder.environment().put("IDROID_CAMERA_HOLE", hole);
+            // The guest memory soft limit, in bytes, where one is in force (chosen,
+            // or the low-memory default). Auto passes nothing, and removes any
+            // inherited value so auto really is no limit. A safe boot passes
+            // nothing either, whatever is set: it is the escape hatch for a limit
+            // set too low for the guest to start under, so recovery is never
+            // behind the setting that broke the boot.
+            String memoryLimit = safe ? null : GuestMemoryLimit.envValue(c);
+            if (memoryLimit != null) builder.environment().put(GuestMemoryLimit.ENV_NAME, memoryLimit);
+            else builder.environment().remove(GuestMemoryLimit.ENV_NAME);
             process = builder
                     .directory(home)
                     .redirectErrorStream(true)

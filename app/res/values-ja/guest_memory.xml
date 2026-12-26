@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- ゲストメモリのソフト制限（GuestMemoryLimit）。ホーム画面と設定の両方。 -->
+    <string name="guest_memory_title">ゲストのメモリ上限</string>
+    <string name="guest_memory_auto">自動（制限なし）</string>
+    <string name="guest_memory_detail">ソフト制限です。ゲストに見えるメモリをこの量に絞るので、Android に止められるまで膨らむ前に早めに間引きます。強制的な上限ではありません。次回起動から反映され、実行中のゲストは変わりません。「自動」では制限しません。セーフモードでは、ここでの設定にかかわらず上限なしで起動します。</string>
+    <string name="guest_memory_input_label">上限</string>
+    <string name="guest_memory_unit_gb">GB</string>
+    <string name="guest_memory_unit_mb">MB</string>
+    <string name="guest_memory_gb">%1$s GB</string>
+    <string name="guest_memory_mb">%1$s MB</string>
+    <string name="guest_memory_bytes">%1$s バイト</string>
+    <string name="guest_memory_default_note">まだ設定されていません。この端末での既定は %1$s です。</string>
+    <string name="guest_memory_running">いまゲストが実行中なので、ここでの変更は実行中のゲストには反映されず、次回起動から効きます。</string>
+    <string name="guest_memory_error_invalid">0 より大きく、%1$s までの数値を入力してください。</string>
+    <string name="guest_memory_warning_below_min">%1$s 未満です。実際に効く上限は、ゲスト起動時に %1$s へ切り上げられます。%2$s 未満では、ゲストが起動できないか、不安定になることがあります。</string>
+    <string name="guest_memory_warning_low">%1$s 未満です。ゲストが起動できないか、不安定になることがあります。起動しない場合は、上限を上げるか、「自動」を選ぶか、上限を無視するセーフモードで起動してください。</string>
+    <string name="guest_memory_warning_above_host">この端末のメモリ（%1$s）を超えています。実際に効く上限は、ゲスト起動時に端末のメモリまで切り下げられます。</string>
+    <string name="guest_memory_warning_near_host">この端末のメモリ（%1$s）に近い値です。Android 自体にもメモリが要るので、それでも止められることがあります。</string>
+    <string name="guest_memory_warning_outside_slider">スライダーの範囲（%1$s〜%2$s）の外です。スライダーは端に寄りますが、入力した値はそのまま保持されます。</string>
+</resources>

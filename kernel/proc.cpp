@@ -1831,6 +1831,30 @@ MemoryPressure memory_pressure() {
   return g ? g->pressure.load() : MemoryPressure{80, false};
 }
 
+namespace {
+
+uint64_t host_physical_memory_bytes() {
+  static const uint64_t cached = [] {
+    struct sysinfo si {};
+    if (sysinfo(&si) != 0) return uint64_t{0};
+    return static_cast<uint64_t>(si.totalram) * si.mem_unit;
+  }();
+  return cached;
+}
+
+}  // namespace
+
+uint64_t guest_memory_limit_bytes() {
+  static const uint64_t cached =
+      parse_guest_memory_limit(getenv("IDROID_GUEST_MEMORY_LIMIT"), host_physical_memory_bytes());
+  return cached;
+}
+
+uint64_t guest_physical_memory_bytes() {
+  const uint64_t limit = guest_memory_limit_bytes();
+  return limit ? limit : host_physical_memory_bytes();
+}
+
 bool host_mem_available_bytes(uint64_t* out) {
   if (!out) return false;
   long avail_kb = 0, free_kb = 0;
@@ -1935,19 +1959,6 @@ bool is_early_shed_appex(const char* path) {
          bundle.find("Complication") != std::string_view::npos;
 }
 
-ShedLevels shed_levels(long total_kb) {
-  ShedLevels l{12, 12, 6, 3};
-  if (total_kb <= 0) return l;
-  // Floors in bytes: with a MemTotal of 10 GB or more, 12% and 6% are already above them.
-  constexpr long kOndemandFloorKb = 1200L * 1024, kSevereFloorKb = 600L * 1024;
-  l.ondemand_pct = std::max(l.ondemand_pct, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb);
-  // Kept under the interactive level, so a helper of the page in use goes after Share.appex.
-  l.severe_pct = std::min(l.interactive_pct - 1,
-                          std::max(l.severe_pct, (kSevereFloorKb * 100 + total_kb - 1) / total_kb));
-  l.critical_pct = l.severe_pct / 2;
-  return l;
-}
-
 int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy) {
   if (!path) return -1;
   const std::string_view gp(path);
@@ -1963,24 +1974,6 @@ int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy) {
     return pct < levels.critical_pct ? 2 : -1;
   }
   return -1;
-}
-
-int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
-                int early_appex) {
-  if (total_kb <= 0) return 0;
-  const long pct = avail_kb * 100 / total_kb;
-  const ShedLevels levels = shed_levels(total_kb);
-  if (pct < levels.severe_pct) return 16;
-  if (pct < levels.ondemand_pct) return 8;
-  if (pct >= 35 || early_appex <= 16) return 0;
-
-  // Above the low-memory threshold, shed only the excess. With 17 live
-  // extensions and high swap use, one brings the count back to 16. A full
-  // batch would give chronod up to seven more extensions to restart.
-  const long used = swap_total_kb > swap_free_kb && swap_free_kb >= 0
-                        ? swap_total_kb - swap_free_kb : 0;
-  const int limit = used * 100 / total_kb >= 25 ? 16 : 32;
-  return std::clamp(early_appex - limit, 0, 8);
 }
 
 uint64_t ShedHistory::hash(const char* path) {
@@ -2036,6 +2029,92 @@ bool shed_picked(int32_t pid, pid_t host, int tier, long pct, const ShedLevels& 
   return false;
 }
 
+// The guest's whole memory use, for shedding against IDROID_GUEST_MEMORY_LIMIT: each
+// guest process's private resident pages (/proc/<hostpid>/statm resident minus shared)
+// summed, plus the largest shared count once, plus every process's swapped-out pages
+// (/proc/<hostpid>/status VmSwap). Summing RSS instead would count the dyld shared
+// cache and the shared arena once per process and put a healthy guest far over any
+// cap; the largest shared count approximates those shared pages once (a process
+// mapping only part of the cache makes it an undercount, never an overcount of the
+// cache itself). The swap part has no such correction available: VmSwap is per
+// process, so swapped pages shared between guest processes are counted once per
+// process mapping them. That overcounts, in the direction of shedding earlier under
+// a soft cap, and leaving swap out entirely undercounts by far more: on a ZRAM host
+// most of a bloated guest's anonymous pages sit in swap, out of resident altogether,
+// which is exactly the growth the cap exists to trim. ikernel's own helper processes
+// are not in the table and not counted.
+// Both files are read for every guest process on each one-second tick, with no
+// caching of the swap part: the tick already walks the table, only guest processes
+// are opened (never all of /proc), and a stale swap figure would misstate the very
+// quantity the cap is shed against. False in *ok when fewer than half the processes
+// in the snapshot could be read in full: some always exit between the snapshot and
+// the read, but past half the sum is not the guest's use, it is unknown, and the
+// caller sheds on the host's figures alone that tick rather than on a fiction.
+uint64_t guest_memory_used_bytes(bool* ok) {
+  int32_t hosts[kMaxProcs];
+  int n = 0;
+  {
+    shm::Hold h(g->lock);
+    for (const auto& p : g->procs)
+      if (p.used && !p.exited && p.host_pid > 0) hosts[n++] = p.host_pid;
+  }
+  static const long page_bytes = [] {
+    const long p = sysconf(_SC_PAGESIZE);
+    return p > 0 ? p : 4096L;
+  }();
+  uint64_t private_pages = 0, shared_max = 0, swap_kb = 0;
+  int read_ok = 0;
+  for (int i = 0; i < n; ++i) {
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/statm", hosts[i]);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) continue;  // exited since the snapshot
+    char buf[128];
+    const ssize_t got = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (got <= 0) continue;
+    buf[got] = '\0';
+    // statm: size resident shared text lib data dt, in host pages.
+    uint64_t resident = 0, shared = 0;
+    if (!parse_statm_resident_shared(buf, &resident, &shared)) continue;
+    snprintf(path, sizeof path, "/proc/%d/status", hosts[i]);
+    const int sfd = open(path, O_RDONLY | O_CLOEXEC);
+    if (sfd < 0) continue;
+    // VmSwap sits well into status; one read of a few kB covers the whole file on
+    // the kernels this runs on, and a status longer than the buffer is read on
+    // until the line is found or the file ends.
+    char sbuf[8192];
+    size_t used = 0;
+    uint64_t proc_swap_kb = 0;
+    bool swap_read = false;
+    sbuf[0] = '\0';
+    while (used < sizeof sbuf - 1) {
+      const ssize_t sgot = read(sfd, sbuf + used, sizeof sbuf - 1 - used);
+      if (sgot < 0) break;
+      if (sgot == 0) {  // whole file read: no VmSwap line means no swap accounted
+        swap_read = parse_vmswap_kb(sbuf, &proc_swap_kb);
+        break;
+      }
+      used += static_cast<size_t>(sgot);
+      sbuf[used] = '\0';
+      // The VmSwap line may still be arriving; parse only once its end is in.
+      const char* line = strstr(sbuf, "\nVmSwap:");
+      if (line && strchr(line + 1, '\n')) {
+        swap_read = parse_vmswap_kb(sbuf, &proc_swap_kb);
+        break;
+      }
+    }
+    close(sfd);
+    if (!swap_read) continue;
+    private_pages += resident > shared ? resident - shared : 0;
+    if (shared > shared_max) shared_max = shared;
+    swap_kb += proc_swap_kb;
+    ++read_ok;
+  }
+  *ok = n > 0 && read_ok * 2 >= n;
+  return (private_pages + shared_max) * static_cast<uint64_t>(page_bytes) + swap_kb * 1024;
+}
+
 void shed_under_pressure() {
   static std::atomic<int64_t> last_ns{0};
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -2059,11 +2138,26 @@ void shed_under_pressure() {
     fclose(f);
   }
   const auto pressure = memory_pressure().sample(total_kb, avail_kb);
-  if (pressure.incomplete) {
+  // Under a guest memory cap the guest is shed against the cap as well as the host:
+  // shed_pressure takes whichever share is tighter, the host's MemAvailable or what
+  // is left of the cap, and compares it against the host's thresholds, so a guest
+  // filling its cap is thinned even while the host still has room, and a guest well
+  // inside its cap is left alone. Without a cap every value below is the host's,
+  // exactly as before. A meminfo that could not be read still sheds against the cap
+  // alone, on the host size from sysinfo; only when neither could be read is the
+  // old incomplete sample kept and nothing shed.
+  const uint64_t limit_bytes = guest_memory_limit_bytes();
+  uint64_t used_bytes = 0;
+  bool used_ok = false;
+  if (limit_bytes) used_bytes = guest_memory_used_bytes(&used_ok);
+  const ShedPressure shed =
+      shed_pressure(total_kb, avail_kb, limit_bytes, used_bytes, used_ok,
+                    static_cast<long>(host_physical_memory_bytes() / 1024));
+  if (shed.incomplete) {
     g->pressure.store(pressure);
     return;
   }
-  const long pct = pressure.level;
+  const long pct = shed.pct;
 
   // On Android hosts with large ZRAM (8-16 GB), kswapd compresses anonymous guest pages into
   // swap so MemAvailable stays near 18-25% even while dozens of idle widget/poster .appex
@@ -2073,7 +2167,7 @@ void shed_under_pressure() {
   // extensions (e.g. Share.appex, Folder.appex) untouched until pct < 12 and WebKit/daemons
   // strictly gated on severe (pct < 6). With less host memory shed_levels() sheds the
   // on-demand ones whatever their number from 1.2 GB, and WebKit/daemons from 600 MB.
-  ShedLevels levels = shed_levels(total_kb);
+  ShedLevels levels = shed.levels;
   // A Mac shows its interactive extensions in place: System Settings' panes (the open one's
   // loss reads "Extension process exited") and the desktop's wallpaper providers. macOS has no
   // jetsam for them, so they go only with WebKit's helpers, at the severe level.
@@ -2086,8 +2180,9 @@ void shed_under_pressure() {
       if (is_early_shed_appex(p.path)) ++early_appex;
     }
   }
-  const int budget = shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
-  g->pressure.store({static_cast<int16_t>(budget && pct >= 20 ? 20 : pct), false});
+  const int budget = shed_budget(shed.budget_total_kb, shed.budget_avail_kb, swap_total_kb,
+                                 swap_free_kb, early_appex);
+  g->pressure.store({shed_published_level(pct, budget), false});
   if (!budget) return;
 
   struct Victim {
@@ -2124,9 +2219,14 @@ void shed_under_pressure() {
       if (!shed_picked(victims[i].pid, victims[i].host, tier, pct, levels, now)) continue;
       ++killed;
       history.shed(victims[i].path, now);
-      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)%s",
+      char cap[96] = "";
+      if (limit_bytes)
+        snprintf(cap, sizeof cap, ", guest using %llu of %llu bytes (cap)",
+                 static_cast<unsigned long long>(used_bytes),
+                 static_cast<unsigned long long>(limit_bytes));
+      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)%s%s",
            victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb,
-           tier == 2 ? ", at work" : "");
+           cap, tier == 2 ? ", at work" : "");
     }
   }
 }

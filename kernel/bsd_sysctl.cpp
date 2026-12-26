@@ -66,9 +66,9 @@ int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
 int hwcap(unsigned long bit) { return (getauxval(AT_HWCAP) & bit) != 0 ? 1 : 0; }
 int hwcap2(unsigned long bit) { return (getauxval(AT_HWCAP2) & bit) != 0 ? 1 : 0; }
 int64_t memsize() {
-  struct sysinfo si;
-  sysinfo(&si);
-  return static_cast<int64_t>(si.totalram) * si.mem_unit;
+  // hw.memsize/hw.physmem/hw.usermem: the cap when IDROID_GUEST_MEMORY_LIMIT sets one,
+  // else the host's physical memory.
+  return static_cast<int64_t>(proc::guest_physical_memory_bytes());
 }
 
 Value str(const char* s) { return {T::kStr, s}; }
@@ -220,6 +220,8 @@ const Entry kEntries[] = {
     {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().board); }},
     {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
     {"hw.byteorder", {6, 4}, [] { return i32(1234); }},
+    // hw.physmem/hw.usermem are int32 in XNU's ABI, so above 2 GiB they saturate
+    // at INT32_MAX whatever the cap or host size; hw.memsize carries the full figure.
     {"hw.physmem", {6, 5}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
     {"hw.usermem", {6, 6}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
     {"hw.pagesize", {6, 7}, [] { return i64(16384); }},
@@ -267,6 +269,8 @@ const Entry kEntries[] = {
       int32_t lvl = proc::memorystatus_level();
       return i32(lvl >= 25 ? 1 : lvl >= 12 ? 2 : 4);
     }},
+    // vm.swapusage reports the host's swap as it is, not scaled to a guest memory
+    // cap: there is no per-guest swap accounting behind it to scale.
     {"vm.swapusage", {2, 5}, [] {
       struct SwapUsage { uint64_t total, avail, used; uint32_t page_size, encrypted; };
       static thread_local SwapUsage swap;
@@ -280,7 +284,10 @@ const Entry kEntries[] = {
       swap.page_size = 16384;
       return Value{T::kOpaque, nullptr, 0, &swap, sizeof swap};
     }},
-    {"vm.page_free_count", {0}, [] { return i32(100000); }},
+    // The fixed free-page answer, held under a guest memory cap so it never
+    // promises more free pages than the guest has (see proc::guest_page_free_count).
+    {"vm.page_free_count", {0},
+     [] { return i32(proc::guest_page_free_count(proc::guest_memory_limit_bytes())); }},
     {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
     {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
     {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},

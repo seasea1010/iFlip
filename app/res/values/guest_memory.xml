@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- The guest memory soft limit (GuestMemoryLimit), on the home screen and in Settings. -->
+    <string name="guest_memory_title">Guest memory limit</string>
+    <string name="guest_memory_auto">Auto (no limit)</string>
+    <string name="guest_memory_detail">A soft limit: the guest is told it has this much memory, so it trims earlier instead of growing until Android stops the app. It is not a hard cap. Applies at the next start; a guest already running is unchanged. Auto sets no limit. Safe mode starts without the limit, whatever is set here.</string>
+    <string name="guest_memory_input_label">Limit</string>
+    <string name="guest_memory_unit_gb">GB</string>
+    <string name="guest_memory_unit_mb">MB</string>
+    <string name="guest_memory_gb">%1$s GB</string>
+    <string name="guest_memory_mb">%1$s MB</string>
+    <string name="guest_memory_bytes">%1$s bytes</string>
+    <string name="guest_memory_default_note">Not set yet: the default on this device is %1$s.</string>
+    <string name="guest_memory_running">The guest is running now, so a change here applies at the next start, not to the running guest.</string>
+    <string name="guest_memory_error_invalid">Enter a number above 0, up to %1$s.</string>
+    <string name="guest_memory_warning_below_min">Below %1$s: the effective limit is raised to %1$s when the guest starts. Under %2$s the guest may not start, or may be unstable.</string>
+    <string name="guest_memory_warning_low">Under %1$s: the guest may not start, or may be unstable. If it does not start, raise the limit, choose Auto, or start in safe mode, which ignores the limit.</string>
+    <string name="guest_memory_warning_above_host">Above this device\'s memory (%1$s): the effective limit is lowered to the device\'s memory when the guest starts.</string>
+    <string name="guest_memory_warning_near_host">Close to this device\'s memory (%1$s): Android itself needs memory too, so it may still stop the app.</string>
+    <string name="guest_memory_warning_outside_slider">Outside the slider\'s range (%1$s to %2$s): the slider sits at its end, and the entered value is kept.</string>
+</resources>

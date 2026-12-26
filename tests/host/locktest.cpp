@@ -621,6 +621,183 @@ int main() {
   check_budget(16000000, 3520000, 0, 0, 33, 1);
   check_budget(16000000, 3520000, 0, 0, 48, 8);
   check_budget(16000000, 5600000, 16000000, 8000000, 48, 0);  // 35% available
+  // The guest memory cap (IDROID_GUEST_MEMORY_LIMIT): parsing, clamping, the effective
+  // pressure percentage, vm_statistics scaling, and the per-process budget floor.
+  {
+    constexpr uint64_t kGiB = 1ull << 30;
+    const uint64_t host = 6 * kGiB;
+    auto check_limit = [&](const char* text, uint64_t host_bytes, uint64_t want) {
+      const uint64_t got = proc::parse_guest_memory_limit(text, host_bytes);
+      if (got != want) {
+        printf("parse_guest_memory_limit(%s, %llu): FAILED (got %llu, expected %llu)\n",
+               text ? text : "null", static_cast<unsigned long long>(host_bytes),
+               static_cast<unsigned long long>(got), static_cast<unsigned long long>(want));
+        failures++;
+      }
+    };
+    // Unset, malformed, and zero are all no cap.
+    check_limit(nullptr, host, 0);
+    check_limit("", host, 0);
+    check_limit("0", host, 0);
+    check_limit("000", host, 0);
+    check_limit("abc", host, 0);
+    check_limit("-2147483648", host, 0);
+    check_limit("+2147483648", host, 0);
+    check_limit("1.5", host, 0);
+    check_limit("2GB", host, 0);
+    check_limit("2147483648 bytes", host, 0);
+    check_limit("  ", host, 0);
+    // A plain byte count, blanks around it allowed.
+    check_limit("2147483648", host, 2 * kGiB);
+    check_limit(" 2147483648\t", host, 2 * kGiB);
+    check_limit("0002147483648", host, 2 * kGiB);
+    // Under 1 GiB is raised to 1 GiB; over the host is lowered to the host, and a
+    // digit string past 64 bits saturates into that clamp instead of wrapping.
+    check_limit("1", host, kGiB);
+    check_limit("1073741823", host, kGiB);
+    check_limit("1073741824", host, kGiB);
+    check_limit("68719476736", host, host);
+    check_limit("99999999999999999999999999", host, host);
+    // An unreadable host size leaves the cap unlowered; a host under the floor wins.
+    check_limit("2147483648", 0, 2 * kGiB);
+    check_limit("1", 0, kGiB);
+    check_limit("2147483648", kGiB / 2, kGiB / 2);
+    // The effective percentage is the tighter of the host share and the cap share;
+    // no cap leaves the host percentage exactly as it was.
+    if (proc::guest_memory_effective_pct(80, 0, 2 * kGiB) != 80 ||
+        proc::guest_memory_effective_pct(80, kGiB, 2 * kGiB) != 50 ||
+        proc::guest_memory_effective_pct(80, 7 * kGiB / 4, 2 * kGiB) != 12 ||
+        proc::guest_memory_effective_pct(80, 2 * kGiB, 2 * kGiB) != 0 ||
+        proc::guest_memory_effective_pct(80, 3 * kGiB, 2 * kGiB) != 0 ||
+        proc::guest_memory_effective_pct(5, 0, 2 * kGiB) != 5 ||
+        proc::guest_memory_effective_pct(37, 100 * kGiB, 0) != 37) {
+      printf("guest_memory_effective_pct: FAILED\n");
+      failures++;
+    }
+    // vm_statistics page counts scale by cap/host total; no cap is unchanged.
+    if (proc::scale_guest_memory_pages(1000, 2 * kGiB, 6 * kGiB) != 333 ||
+        proc::scale_guest_memory_pages(1000, 0, 6 * kGiB) != 1000 ||
+        proc::scale_guest_memory_pages(1000, 6 * kGiB, 6 * kGiB) != 1000 ||
+        proc::scale_guest_memory_pages(1000, 2 * kGiB, 0) != 1000 ||
+        proc::scale_guest_memory_pages(0, 2 * kGiB, 6 * kGiB) != 0) {
+      printf("scale_guest_memory_pages: FAILED\n");
+      failures++;
+    }
+    // limit_bytes_remaining: without a cap the old half-or-1.5 GiB floor; with one
+    // the floor never promises more than the cap itself.
+    if (proc::guest_limit_bytes_remaining(8 * kGiB, kGiB, 0) != 3 * kGiB ||
+        proc::guest_limit_bytes_remaining(2 * kGiB, 0, 0) != 1536ull << 20 ||
+        proc::guest_limit_bytes_remaining(2 * kGiB, 2 * kGiB, 0) != 0 ||
+        proc::guest_limit_bytes_remaining(2 * kGiB, kGiB / 2, 2 * kGiB) != kGiB ||
+        proc::guest_limit_bytes_remaining(kGiB, 0, kGiB) != kGiB ||
+        proc::guest_limit_bytes_remaining(3 * kGiB, 0, 3 * kGiB) != 1536ull << 20 ||
+        proc::guest_limit_bytes_remaining(4 * kGiB, 0, 4 * kGiB) != 2 * kGiB) {
+      printf("guest_limit_bytes_remaining: FAILED\n");
+      failures++;
+    }
+  }
+  // Shedding under a guest memory cap: the effective percentage (the tighter of the
+  // host's available share and the cap's remaining share) is compared against the
+  // host's thresholds, never the cap's. A 6 GiB host with the default 3 GiB cap:
+  // levels 20/12/10/5 from the host total. (Feeding the cap to shed_levels and
+  // shed_budget instead made ondemand 40%, the budget a constant 8, and the
+  // published level stick at 20 while the guest was well inside its cap.)
+  {
+    constexpr uint64_t kGiB = 1ull << 30;
+    const long host_kb = 6 * 1024 * 1024;
+    const uint64_t cap = 3 * kGiB;
+    // One tick as shed_under_pressure composes it: pressure, then budget, then level.
+    auto tick = [&](long total, long avail, uint64_t limit, uint64_t used, bool used_ok,
+                    long fallback, long swap_total, long swap_free, int early, long want_pct,
+                    int want_budget, int want_level, const char* what) {
+      const proc::ShedPressure sp =
+          proc::shed_pressure(total, avail, limit, used, used_ok, fallback);
+      const int budget = sp.incomplete ? -1
+                                       : proc::shed_budget(sp.budget_total_kb, sp.budget_avail_kb,
+                                                           swap_total, swap_free, early);
+      const int level = sp.incomplete ? -1 : proc::shed_published_level(sp.pct, budget);
+      if (sp.pct != want_pct || budget != want_budget || level != want_level ||
+          sp.levels.ondemand_pct != 20 || sp.levels.interactive_pct != 12 ||
+          sp.levels.severe_pct != 10 || sp.levels.critical_pct != 5) {
+        printf("shed_pressure %s: FAILED (pct %ld, budget %d, level %d, levels %ld/%ld/%ld/%ld; "
+               "expected %ld/%d/%d, levels 20/12/10/5)\n",
+               what, sp.pct, budget, level, sp.levels.ondemand_pct, sp.levels.interactive_pct,
+               sp.levels.severe_pct, sp.levels.critical_pct, want_pct, want_budget, want_level);
+        failures++;
+      }
+    };
+    const long half_host = host_kb / 2;
+    // Half the cap used, half the host available: nothing sheds, level as measured.
+    tick(host_kb, half_host, cap, cap / 2, true, host_kb, 0, 0, 48, 50, 0, 50, "half cap");
+    // A quarter of the cap left: only the excess early extensions go, and the level
+    // is held at 20 while they do; with no excess nothing sheds and 25 stands.
+    tick(host_kb, half_host, cap, cap * 3 / 4, true, host_kb, 0, 0, 48, 25, 8, 20, "quarter left");
+    tick(host_kb, half_host, cap, cap * 3 / 4, true, host_kb, 0, 0, 16, 25, 0, 25, "no excess");
+    // An eighth left is below the host's ondemand level: the full ondemand batch.
+    tick(host_kb, half_host, cap, cap * 7 / 8, true, host_kb, 0, 0, 0, 12, 8, 12, "eighth left");
+    // A sixteenth left is severe on the host's scale: the severe batch.
+    tick(host_kb, half_host, cap, cap * 15 / 16, true, host_kb, 0, 0, 0, 6, 16, 6, "sixteenth");
+    // The host tighter than the cap: the host's share decides, as without a cap.
+    tick(host_kb, host_kb / 16, cap, cap / 2, true, host_kb, 0, 0, 0, 6, 16, 6, "host tighter");
+    // The swap ratio in shed_budget is against the host total too: 900 MiB of swap
+    // used is 14% of the host (early limit 32, no excess at 20 live), not 29% of
+    // the cap (limit 16, a budget of 4).
+    tick(host_kb, half_host, cap, cap * 3 / 4, true, host_kb, host_kb, host_kb - 900 * 1024, 20,
+         25, 0, 25, "swap ratio");
+    // No cap: exactly the old figures. At 629146 kB available of 6291456 the real
+    // percentage is 10 and the budget 8; pct * total / 100 would floor the available
+    // to 629145, whose percentage is 9 and whose budget is the severe 16.
+    tick(host_kb, 629146, 0, 0, false, host_kb, 0, 0, 0, 10, 8, 10, "no cap at severe edge");
+    // A cap whose use could not be measured sheds on the host's figures alone.
+    tick(host_kb, 629146, cap, 0, false, host_kb, 0, 0, 0, 10, 8, 10, "cap use unknown");
+    // meminfo unreadable, cap measured: the cap's remaining share against the host
+    // size from sysinfo.
+    tick(0, -1, cap, cap * 7 / 8, true, host_kb, 0, 0, 0, 12, 8, 12, "meminfo dead");
+    // Neither readable: incomplete, and the caller keeps its previous sample.
+    if (!proc::shed_pressure(0, -1, 0, 0, false, host_kb).incomplete ||
+        !proc::shed_pressure(0, -1, cap, 0, false, host_kb).incomplete ||
+        !proc::shed_pressure(host_kb, host_kb + 1, 0, 0, false, host_kb).incomplete) {
+      printf("shed_pressure incomplete: FAILED\n");
+      failures++;
+    }
+    // meminfo and sysinfo both unreadable: the cap's share is still published, at
+    // the default levels, but with no host total to budget against nothing sheds.
+    {
+      const proc::ShedPressure sp = proc::shed_pressure(0, -1, cap, cap * 7 / 8, true, 0);
+      const int budget = proc::shed_budget(sp.budget_total_kb, sp.budget_avail_kb, 0, 0, 48);
+      if (sp.incomplete || sp.pct != 12 || sp.levels.ondemand_pct != 12 ||
+          sp.levels.severe_pct != 6 || budget != 0 ||
+          proc::shed_published_level(sp.pct, budget) != 12) {
+        printf("shed_pressure no host estimate: FAILED (pct %ld, levels %ld/%ld, budget %d)\n",
+               sp.pct, sp.levels.ondemand_pct, sp.levels.severe_pct, budget);
+        failures++;
+      }
+    }
+    // vm.page_free_count's fixed answer, held under a small cap.
+    if (proc::guest_page_free_count(0) != 100000 ||
+        proc::guest_page_free_count(3 * kGiB) != 100000 ||
+        proc::guest_page_free_count(1536ull << 20) != 98304 ||
+        proc::guest_page_free_count(kGiB) != 65536) {
+      printf("guest_page_free_count: FAILED\n");
+      failures++;
+    }
+    // The per-process reads behind the guest's measured use: a short statm is a
+    // failed read, and VmSwap is found, absent-as-zero, or failed on a bad figure.
+    uint64_t resident = 0, shared = 0, swap_kb = 0;
+    if (!proc::parse_statm_resident_shared("1000 500 200 10 0 300 0", &resident, &shared) ||
+        resident != 500 || shared != 200 ||
+        proc::parse_statm_resident_shared("1000 500", &resident, &shared) ||
+        proc::parse_statm_resident_shared("1000", &resident, &shared) ||
+        proc::parse_statm_resident_shared("x y z", &resident, &shared) ||
+        proc::parse_statm_resident_shared("", &resident, &shared) ||
+        !proc::parse_vmswap_kb("Name:\tx\nVmRSS:\t 100 kB\nVmSwap:\t 2048 kB\n", &swap_kb) ||
+        swap_kb != 2048 ||
+        !proc::parse_vmswap_kb("Name:\tx\nVmRSS:\t 100 kB\n", &swap_kb) || swap_kb != 0 ||
+        proc::parse_vmswap_kb("VmSwap:\t kB\n", &swap_kb)) {
+      printf("parse_statm_resident_shared/parse_vmswap_kb: FAILED\n");
+      failures++;
+    }
+  }
   // Levels by host memory: unchanged where it is ample, floored in bytes on an 8 GB phone.
   {
     const proc::ShedLevels big = proc::shed_levels(15447572);  // a 16 GB phone

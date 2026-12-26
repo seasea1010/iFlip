@@ -5,7 +5,10 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
+#include <algorithm>
 #include <atomic>
 #include <vector>
 
@@ -238,6 +241,67 @@ struct MemoryPressure {
 MemoryPressure memory_pressure();
 inline int32_t memorystatus_level() { return memory_pressure().level; }
 bool host_mem_available_bytes(uint64_t* out);
+
+// A cap on the memory the guest is told it has and is shed against, from the ikernel
+// process environment variable IDROID_GUEST_MEMORY_LIMIT (a decimal byte count). Unset,
+// malformed, or zero means no cap: the guest sees the host's physical memory, as before.
+// A cap under 1 GiB is raised to 1 GiB (a smaller guest cannot boot), and one over the
+// host's physical memory is lowered to it. Pure, so host tests can pin the parsing and
+// clamping; host_bytes 0 (the host size could not be read) leaves the cap unlowered, and
+// a host under 1 GiB wins over the floor. Surrounding blanks are ignored; a sign, a
+// suffix, or anything else after the digits makes the value malformed. A digit string too
+// large for 64 bits saturates, so it clamps to the host size rather than wrapping.
+inline constexpr uint64_t kGuestMemoryLimitMinBytes = 1ull << 30;
+inline uint64_t parse_guest_memory_limit(const char* text, uint64_t host_bytes) {
+  if (!text) return 0;
+  const char* p = text;
+  while (*p == ' ' || *p == '\t') ++p;
+  if (*p < '0' || *p > '9') return 0;
+  uint64_t value = 0;
+  for (; *p >= '0' && *p <= '9'; ++p) {
+    const uint64_t digit = static_cast<uint64_t>(*p - '0');
+    value = value > (UINT64_MAX - digit) / 10 ? UINT64_MAX : value * 10 + digit;
+  }
+  while (*p == ' ' || *p == '\t') ++p;
+  if (*p || !value) return 0;
+  if (value < kGuestMemoryLimitMinBytes) value = kGuestMemoryLimitMinBytes;
+  if (host_bytes && value > host_bytes) value = host_bytes;
+  return value;
+}
+// The cap in force (0: none), read once from the environment: every guest process is
+// forked from the first ikernel process, so the answer is the same in all of them.
+uint64_t guest_memory_limit_bytes();
+// The physical memory the guest is told it has: the cap when one is set, else the host's.
+uint64_t guest_physical_memory_bytes();
+// The memorystatus percentage under a cap: whichever is tighter, the host's available
+// share or the share of the cap the guest has not used. No cap: the host's, unchanged.
+inline long guest_memory_effective_pct(long host_pct, uint64_t used_bytes, uint64_t limit_bytes) {
+  if (!limit_bytes) return host_pct;
+  const long remaining_pct =
+      used_bytes >= limit_bytes
+          ? 0
+          : static_cast<long>(static_cast<__int128>(limit_bytes - used_bytes) * 100 / limit_bytes);
+  return host_pct < remaining_pct ? host_pct : remaining_pct;
+}
+// A host page count as the guest under a cap should see it, scaled by cap/host total.
+// No cap, an unknown host total, or a cap covering the host: the count unchanged.
+inline uint32_t scale_guest_memory_pages(uint32_t pages, uint64_t limit_bytes,
+                                         uint64_t host_total_bytes) {
+  if (!limit_bytes || !host_total_bytes || limit_bytes >= host_total_bytes) return pages;
+  return static_cast<uint32_t>(static_cast<__int128>(pages) * limit_bytes / host_total_bytes);
+}
+// One process's jetsam budget left (TASK_VM_INFO.limit_bytes_remaining): half the memory
+// the guest is told it has, floored at 1.5 GiB so a small host still leaves an app room.
+// Under a cap the floor is itself capped at the cap, so the budget never promises more
+// than the whole guest. No cap: the floor and the half are as they always were.
+inline uint64_t guest_limit_bytes_remaining(uint64_t total_bytes, uint64_t rss_bytes,
+                                            uint64_t limit_bytes) {
+  uint64_t floor_bytes = 1536ull << 20;
+  if (limit_bytes && floor_bytes > limit_bytes) floor_bytes = limit_bytes;
+  uint64_t per_process = total_bytes / 2;
+  if (per_process < floor_bytes) per_process = floor_bytes;
+  return per_process > rss_bytes ? per_process - rss_bytes : 0;
+}
 // True for core iOS/macOS system daemons that shed_under_pressure() must never kill.
 bool is_protected_daemon(const char* path);
 // True for restartable background widget/poster/wallpaper .appex extensions that may be
@@ -257,7 +321,24 @@ struct ShedLevels {
                          // but always under interactive_pct: 11% at most)
   long critical_pct;     // below it, busy daemons too (DirtyState::busy): half of severe_pct
 };
-ShedLevels shed_levels(long total_kb);
+// The levels for a host of total_kb. Pure (and inline, with shed_budget and
+// shed_pressure below) so host tests can pin the thresholds without a device. The
+// total is always the host's, never a guest memory cap: the byte floors below are
+// about how much room Android needs left, and feeding them a cap instead would
+// raise ondemand_pct to the floor's share of the cap (40% at a 3 GiB cap) and shed
+// at a guest merely using most of a cap it was given to use.
+inline ShedLevels shed_levels(long total_kb) {
+  ShedLevels l{12, 12, 6, 3};
+  if (total_kb <= 0) return l;
+  // Floors in bytes: with a MemTotal of 10 GB or more, 12% and 6% are already above them.
+  constexpr long kOndemandFloorKb = 1200L * 1024, kSevereFloorKb = 600L * 1024;
+  l.ondemand_pct = std::max(l.ondemand_pct, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb);
+  // Kept under the interactive level, so a helper of the page in use goes after Share.appex.
+  l.severe_pct = std::min(l.interactive_pct - 1,
+                          std::max(l.severe_pct, (kSevereFloorKb * 100 + total_kb - 1) / total_kb));
+  l.critical_pct = l.severe_pct / 2;
+  return l;
+}
 // The tier a guest process at path is shed in with pct% of host memory available (0 first,
 // then 1, then 2), or -1 when it is not shed at that level. busy: a daemon in the middle of
 // its work, which goes last and only once memory is critical. Its client would lose the
@@ -265,8 +346,121 @@ ShedLevels shed_levels(long total_kb);
 int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy = false);
 // Maximum processes to shed this tick given host memory and the live count of
 // restartable widget, poster and wallpaper extensions. Zero leaves them alone.
-int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
-                int early_appex);
+// total_kb is the host's total, as in shed_levels; under a guest memory cap the
+// caller passes the effective percentage's share of that host total as avail_kb
+// (see shed_pressure), so this function's own percentage and levels are the
+// host-based ones the effective percentage is compared against.
+inline int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
+                       int early_appex) {
+  if (total_kb <= 0) return 0;
+  const long pct = avail_kb * 100 / total_kb;
+  const ShedLevels levels = shed_levels(total_kb);
+  if (pct < levels.severe_pct) return 16;
+  if (pct < levels.ondemand_pct) return 8;
+  if (pct >= 35 || early_appex <= 16) return 0;
+
+  // Above the low-memory threshold, shed only the excess. With 17 live
+  // extensions and high swap use, one brings the count back to 16. A full
+  // batch would give chronod up to seven more extensions to restart.
+  const long used = swap_total_kb > swap_free_kb && swap_free_kb >= 0
+                        ? swap_total_kb - swap_free_kb : 0;
+  const int limit = used * 100 / total_kb >= 25 ? 16 : 32;
+  return std::clamp(early_appex - limit, 0, 8);
+}
+// One tick's shedding inputs, decided purely from the host's meminfo figures and,
+// under a guest memory cap, the guest's measured use. The effective percentage is
+// whichever share is tighter, the host's MemAvailable or what is left of the cap,
+// but it is compared against the host's thresholds: levels come from the host
+// total, and shed_budget is given that same host total with the effective
+// percentage's share of it as its available, so its percentage, levels and swap
+// ratio all agree with the ones here. (Giving either of them the cap as the total
+// instead would turn the byte floors into shares of the cap and shed, and pin the
+// published level at 20, while the guest was still well inside its cap.)
+// Without a cap, or with a cap whose use could not be measured, every value is
+// the host's exactly as before the cap existed: budget_avail_kb is avail_kb
+// itself, not pct * total / 100, whose flooring could drop shed_budget's own
+// percentage a point under the real one at a threshold.
+// A meminfo that could not be read still sheds against the cap alone: the
+// percentage is then the cap's remaining share, and the levels and budget use
+// host_total_fallback_kb (the host size from sysinfo) as their total. With no
+// host estimate either, the levels are shed_levels' defaults and the budget
+// comes out zero: the percentage is published, nothing is shed, and no figure
+// is invented from the cap. incomplete is only for neither being readable: the
+// caller keeps its previous sample and sheds nothing, as it always has.
+struct ShedPressure {
+  long pct;              // the effective percentage, 0..100
+  ShedLevels levels;     // host-based thresholds pct is compared against
+  long budget_total_kb;  // the host total shed_budget is given (never the cap)
+  long budget_avail_kb;  // avail_kb, or pct's share of budget_total_kb under a cap
+  bool incomplete;       // neither meminfo nor the cap's use could be read
+};
+inline ShedPressure shed_pressure(long total_kb, long avail_kb, uint64_t limit_bytes,
+                                  uint64_t used_bytes, bool used_ok,
+                                  long host_total_fallback_kb) {
+  const bool host_ok = total_kb > 0 && avail_kb >= 0 && avail_kb <= total_kb;
+  const bool cap_ok = limit_bytes && used_ok;
+  if (!host_ok && !cap_ok) return {0, shed_levels(0), 0, 0, true};
+  const long basis_total_kb = total_kb > 0 ? total_kb : host_total_fallback_kb;
+  const long host_pct = host_ok ? avail_kb * 100 / total_kb : 100;
+  const long pct = cap_ok ? guest_memory_effective_pct(host_pct, used_bytes, limit_bytes)
+                          : host_pct;
+  const long budget_avail_kb = cap_ok ? pct * basis_total_kb / 100 : avail_kb;
+  return {pct, shed_levels(basis_total_kb), basis_total_kb, budget_avail_kb, false};
+}
+// The memorystatus level published for a tick: the effective percentage, held at
+// 20 while early shedding is actually taking extensions above that level, so
+// vm.memory_pressure engages with it. With no budget the percentage stands as
+// measured, however high: a guest inside its cap publishes its real level.
+inline int16_t shed_published_level(long pct, int budget) {
+  return static_cast<int16_t>(budget && pct >= 20 ? 20 : pct);
+}
+// vm.page_free_count's fixed answer, held under a guest memory cap: 100000 guest
+// pages (16 KiB each) is more free memory than a small cap has in total. No cap:
+// the fixed answer, unchanged.
+inline int32_t guest_page_free_count(uint64_t limit_bytes) {
+  constexpr int64_t kFixedPages = 100000;
+  if (!limit_bytes) return static_cast<int32_t>(kFixedPages);
+  const int64_t cap_pages = static_cast<int64_t>(limit_bytes / 16384);
+  return static_cast<int32_t>(cap_pages < kFixedPages ? cap_pages : kFixedPages);
+}
+// /proc/<pid>/statm's resident and shared page counts (its second and third
+// fields). False where either is missing or not a number: a short read is a
+// failed read, not a process using nothing.
+inline bool parse_statm_resident_shared(const char* text, uint64_t* resident, uint64_t* shared) {
+  if (!text || !resident || !shared) return false;
+  char* end = nullptr;
+  (void)strtoull(text, &end, 10);  // size, not used
+  if (!end || end == text) return false;
+  const char* field = end;
+  const uint64_t r = strtoull(field, &end, 10);
+  if (!end || end == field) return false;
+  field = end;
+  const uint64_t s = strtoull(field, &end, 10);
+  if (!end || end == field) return false;
+  *resident = r;
+  *shared = s;
+  return true;
+}
+// /proc/<pid>/status's VmSwap, in kB. A status with no VmSwap line (a kernel
+// without swap accounting) reads as zero swapped, successfully; a VmSwap line
+// whose figure cannot be parsed is a failed read.
+inline bool parse_vmswap_kb(const char* text, uint64_t* swap_kb) {
+  if (!text || !swap_kb) return false;
+  const char* line = text;
+  while (line && *line) {
+    if (strncmp(line, "VmSwap:", 7) == 0) {
+      char* end = nullptr;
+      const uint64_t kb = strtoull(line + 7, &end, 10);
+      if (!end || end == line + 7) return false;
+      *swap_kb = kb;
+      return true;
+    }
+    line = strchr(line, '\n');
+    if (line) ++line;
+  }
+  *swap_kb = 0;
+  return true;
+}
 // What was shed, by path, so that one iOS starts again at once is not killed in a loop. The
 // extension that draws the wallpaper is in use while it shows: shed, it comes straight back, and
 // killing it every 20 s for as long as memory stays low costs its whole launch each time and

@@ -91,6 +91,7 @@ public final class SettingsActivity extends AppCompatActivity {
     private static final int REQUEST_LAN = 37;
     private static final String LAN = android.Manifest.permission.ACCESS_LOCAL_NETWORK;
     private TextView lanDetail, locationDetail;
+    private GuestMemoryLimitControl memoryLimit;  // the Device page's, while it is shown
     private DisplayManager displayManager;
     private android.content.SharedPreferences panelPrefs;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener panelPrefListener =
@@ -191,6 +192,7 @@ public final class SettingsActivity extends AppCompatActivity {
                 refreshMacTouchIfVisible();
             } else if (page == Page.MAC_DESKTOP && !isFinishing() && !isDestroyed()) render();
         }
+        if (page == Page.DEVICE) refreshMemoryLimitRunning();
         if (lanDetail != null) lanDetail.setText(lanSummary());
         if (locationDetail != null) locationDetail.setText(locationSummary());
         // An async operation started by another instance may have finished while this one
@@ -517,6 +519,7 @@ public final class SettingsActivity extends AppCompatActivity {
         title.setPadding(dp(8), 0, 0, 0);
         if (back != null) back.setVisibility(page == Page.MAIN ? View.GONE : View.VISIBLE);
         locationDetail = lanDetail = null;
+        memoryLimit = null;
         updateDetail = logsDetail = desktopDetail = macTouchDetail = null;
         homeSearchInput = null;
         rebuildIcons = null;
@@ -843,7 +846,8 @@ public final class SettingsActivity extends AppCompatActivity {
         int[] candidates = {
                 R.string.settings_theme, R.string.settings_refresh, R.string.settings_gpu_driver,
                 R.string.settings_turnip_mode, R.string.settings_dynamic_island,
-                R.string.settings_language_app, R.string.settings_language_guest
+                R.string.settings_language_app, R.string.settings_language_guest,
+                R.string.guest_memory_title
         };
         for (int res : candidates) {
             if (getString(res).equals(title)) return res;
@@ -861,6 +865,7 @@ public final class SettingsActivity extends AppCompatActivity {
         else if (titleRes == R.string.safe_start) summaryRes = R.string.safe_detail;
         else if (titleRes == R.string.settings_delete_system) summaryRes = R.string.settings_delete_system_detail;
         else if (titleRes == R.string.settings_serial) summaryRes = R.string.settings_serial_detail;
+        else if (titleRes == R.string.guest_memory_title) summaryRes = R.string.guest_memory_detail;
         else if (titleRes == R.string.settings_sileo) summaryRes = R.string.settings_sileo_detail;
         else if (titleRes == R.string.settings_tweaks) summaryRes = R.string.settings_tweaks_detail;
         else if (titleRes == R.string.settings_mac_keyboard_button)
@@ -930,6 +935,13 @@ public final class SettingsActivity extends AppCompatActivity {
                 R.drawable.ic_ui_home_device, grey);
         indexSetting(R.string.settings_download_connections,
                 "download connection firmware parallel 下载 连接数 固件 并行", Page.DEVICE,
+                R.drawable.ic_ui_home_device, grey);
+        indexSetting(R.string.guest_memory_title,
+                "guest memory limit ram soft cap auto gb mb メモリ 上限 制限 自動 内存 限制",
+                Page.DEVICE, R.drawable.ic_ui_home_device, grey);
+        indexOption(getString(R.string.guest_memory_auto), Page.DEVICE,
+                getString(R.string.guest_memory_title),
+                "guest memory limit auto no limit メモリ 自動 制限なし 内存 自动",
                 R.drawable.ic_ui_home_device, grey);
         boolean sileoVisible = phone;
         if (sileoVisible) {
@@ -1441,6 +1453,25 @@ public final class SettingsActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * Tells the Device page's memory-limit control whether a guest is running, for
+     * its applies-at-next-start note. Kernel.isRunning connects to a socket, so it
+     * is asked off the main thread, as Home asks it; the answer is dropped if the
+     * page has been rebuilt since.
+     */
+    private void refreshMemoryLimitRunning() {
+        final GuestMemoryLimitControl control = memoryLimit;
+        if (control == null) return;
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            boolean running = Kernel.isRunning(app);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed() && memoryLimit == control)
+                    control.refresh(running);
+            });
+        }, "settings-memory-running").start();
+    }
+
     private void device() {
         title.setText(R.string.settings_device);
         Device current = Device.current(this);
@@ -1463,6 +1494,12 @@ public final class SettingsActivity extends AppCompatActivity {
                         button.post(this::render);
                     });
         }
+        // The guest memory soft limit: the same control the home screen shows, over
+        // the same preference, so the two always agree.
+        LinearLayout memory = group(getString(R.string.guest_memory_title));
+        memoryLimit = new GuestMemoryLimitControl(this, 16);
+        ui.addGroupItem(memory, memoryLimit.view());
+        refreshMemoryLimitRunning();
         g = group(getString(R.string.settings_advanced));
         String customSerial = Kernel.serial(this);
         String serialDetail = customSerial != null

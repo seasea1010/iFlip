@@ -52,6 +52,10 @@ bool exec_of(int32_t pid, char* path, size_t path_cap, uint32_t* argc, char* out
   return true;
 }
 bool start_time_of(int32_t, int64_t*, int32_t*) { return false; }
+// No guest memory cap in this test: hw.memsize and friends report an 8 GiB host,
+// as the sysinfo read they replaced answered, and vm.page_free_count its fixed count.
+uint64_t guest_memory_limit_bytes() { return 0; }
+uint64_t guest_physical_memory_bytes() { return 8ull << 30; }
 }  // namespace idroid::proc
 
 // copy_in and copy_out copy in place on a guest's thread only.

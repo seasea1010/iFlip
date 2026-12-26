@@ -22,6 +22,12 @@
 #include "quiescent.h"
 #include "vm.h"
 
+namespace idroid::proc {
+// proc.cpp's; weak, so that a program built with this file and not that one (the host
+// tests) reports the host's memory size, as it always has.
+uint64_t guest_physical_memory_bytes() __attribute__((weak));
+}  // namespace idroid::proc
+
 extern "C" __attribute__((visibility("hidden"))) uint64_t g_fast_time_boot_cnt = 0;
 extern "C" __attribute__((visibility("hidden"))) uint64_t g_fast_time_mul_int = 0;
 extern "C" __attribute__((visibility("hidden"))) uint64_t g_fast_time_mul_frac = 0;
@@ -162,9 +168,13 @@ void install() {
   auto* ro = reinterpret_cast<uint8_t*>(vm::kCommpageRo);
   int ncpu = static_cast<int>(sysconf(_SC_NPROCESSORS_CONF));
   uint64_t caps = capabilities(ncpu);
-  struct sysinfo si;
+  struct sysinfo si {};
   sysinfo(&si);
-  uint64_t mem = static_cast<uint64_t>(si.totalram) * si.mem_unit;
+  // _COMM_PAGE_MEMORY_SIZE agrees with hw.memsize: the guest memory cap when one is
+  // set, else the host's physical memory.
+  uint64_t mem = proc::guest_physical_memory_bytes
+                     ? proc::guest_physical_memory_bytes()
+                     : static_cast<uint64_t>(si.totalram) * si.mem_unit;
   const cpu_topo::Info& topo = cpu_topo::info();
 
   for (uint8_t* p : {rw, ro}) {

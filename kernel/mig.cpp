@@ -430,12 +430,9 @@ void processor_load(uint32_t* ticks, int count) {
   }
 }
 uint64_t memsize() {
-  static const uint64_t cached = [] {
-    struct sysinfo si{};
-    sysinfo(&si);
-    return static_cast<uint64_t>(si.totalram) * si.mem_unit;
-  }();
-  return cached;
+  // HOST_BASIC_INFO and the per-process jetsam budget: the cap when
+  // IDROID_GUEST_MEMORY_LIMIT sets one, else the host's physical memory.
+  return proc::guest_physical_memory_bytes();
 }
 
 uint64_t host_page_size() {
@@ -554,6 +551,7 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
 uint32_t vm_stats(int32_t* out, uint32_t cap, bool* have_occupancy = nullptr) {
   uint32_t v[40] = {};
   unsigned occupancy = 0;
+  unsigned long long host_total_kb = 0;
   FILE* f = fopen("/proc/meminfo", "re");
   if (f) {
     char line[128], key[32];
@@ -561,7 +559,8 @@ uint32_t vm_stats(int32_t* out, uint32_t cap, bool* have_occupancy = nullptr) {
     while (fgets(line, sizeof line, f)) {
       if (sscanf(line, "%31s %llu", key, &kb) != 2) continue;
       uint32_t pages = static_cast<uint32_t>(kb / 16);
-      if (!strcmp(key, "MemFree:")) { v[0] = pages; occupancy |= 1; }
+      if (!strcmp(key, "MemTotal:")) host_total_kb = kb;
+      else if (!strcmp(key, "MemFree:")) { v[0] = pages; occupancy |= 1; }
       else if (!strcmp(key, "Active:")) { v[1] = pages; occupancy |= 2; }
       else if (!strcmp(key, "Inactive:")) { v[2] = pages; occupancy |= 4; }
       else if (!strcmp(key, "Unevictable:") || !strcmp(key, "SUnreclaim:") ||
@@ -571,6 +570,13 @@ uint32_t vm_stats(int32_t* out, uint32_t cap, bool* have_occupancy = nullptr) {
     }
     fclose(f);
   }
+  // Under a guest memory cap the host's counts would describe a machine larger than
+  // the one hw.memsize and HOST_BASIC_INFO report, so every count is scaled by
+  // cap/host total. No cap (or no MemTotal to scale against): the host's, unchanged.
+  const uint64_t limit = proc::guest_memory_limit_bytes();
+  if (limit && host_total_kb)
+    for (uint32_t& pages : v)
+      pages = proc::scale_guest_memory_pages(pages, limit, host_total_kb * 1024ull);
   if (have_occupancy) *have_occupancy = occupancy == 7;
   uint32_t n = cap < 40 ? cap : 40;
   memcpy(out, v, n * 4);
@@ -654,10 +660,10 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
 }
 
 uint64_t limit_bytes_remaining_for_rss(uint64_t rss) {
-  uint64_t total = memsize();
-  uint64_t limit = total / 2;
-  if (limit < (1536ull << 20)) limit = 1536ull << 20;
-  uint64_t remaining = limit > rss ? limit - rss : 0;
+  // Half the memory the guest is told it has, floored at 1.5 GiB; under a cap the
+  // floor is capped at the cap (see proc::guest_limit_bytes_remaining).
+  uint64_t remaining =
+      proc::guest_limit_bytes_remaining(memsize(), rss, proc::guest_memory_limit_bytes());
   const auto pressure = proc::memory_pressure();
   if (pressure.incomplete || pressure.level < 25) {
     uint64_t host_avail = 0;

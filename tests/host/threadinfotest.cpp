@@ -273,6 +273,10 @@ static MemoryPressure pressure{80, false};
 static int host_reads;
 static constexpr uint64_t kFreeBytes = 4096;
 MemoryPressure memory_pressure() { return pressure; }
+// No guest memory cap in this test: the guest is told an 8 GiB host, as mig's own
+// sysinfo read answered before the cap existed.
+uint64_t guest_memory_limit_bytes() { return 0; }
+uint64_t guest_physical_memory_bytes() { return 8ull << 30; }
 bool host_mem_available_bytes(uint64_t* out) {
   ++host_reads;
   *out = kFreeBytes;
