@@ -216,24 +216,30 @@ for d in app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes \
          app/build/intermediates/javac/debug/classes; do
   if [ -d "$d" ]; then cp -R "$d"/. build/apk/classes/; break; fi
 done
-# Gradle keeps the generated R class out of the javac output, in its own jar.
-# The host tests name R.string directly, so it belongs on their classpath too.
-# Only the runtime jar carries the real resource ids: the compile-time jar's
-# fields are placeholders (all zero), which would make every id compare equal.
-# Pick the jar whose R$string actually assigns 0x7f...... ids, by looking.
-for rjar in $(find app/build -name '*.jar'); do
-  unzip -l "$rjar" 'dev/seasea/iflip/R$string.class' >/dev/null 2>&1 || continue
-  rm -rf build/apk/rcheck && mkdir -p build/apk/rcheck
-  unzip -q -o "$rjar" 'dev/seasea/iflip/R*.class' -d build/apk/rcheck 2>/dev/null || continue
-  if javap -c -p -constants -classpath build/apk/rcheck dev.seasea.iflip.R\$string 2>/dev/null |
-       grep -qE 'int 213[0-9]{7}'; then
-    echo "build-apk.sh: host-test R class from $rjar"
-    cp -R build/apk/rcheck/. build/apk/classes/
-    break
-  fi
-  echo "build-apk.sh: $rjar holds only placeholder R ids, skipping it"
-done
-rm -rf build/apk/rcheck
+# The host tests name R.string directly, so R belongs on their classpath too.
+# Gradle's R jars hold only placeholder ids (all zero, which would make every
+# id compare equal); the real ids are in the symbol list, R.txt. Build the
+# host-test R class from that, with the same values the APK carries.
+RTXT=$(grep -rl '^int string ' app/build --include='R.txt' 2>/dev/null | head -1)
+if [ -z "$RTXT" ]; then
+  echo "build-apk.sh: no R.txt symbol list for the host tests" >&2
+  exit 1
+fi
+echo "build-apk.sh: host-test R class from $RTXT"
+mkdir -p build/apk/gen/dev/seasea/iflip
+sort -k2,2 -k3,3 "$RTXT" | awk '
+  BEGIN { print "package dev.seasea.iflip;"; print "public final class R {" }
+  $1 == "int" && NF == 4 {
+    if ($2 != type) {
+      if (type != "") print "}"
+      type = $2
+      print "public static final class " type " {"
+    }
+    print "public static int " $3 " = " $4 ";"
+  }
+  END { if (type != "") print "}"; print "}" }' \
+  > build/apk/gen/dev/seasea/iflip/R.java
+javac -d build/apk/classes build/apk/gen/dev/seasea/iflip/R.java
 if [ ! -f build/apk/classes/dev/seasea/iflip/R.class ]; then
   echo "build-apk.sh: no generated R class for the host tests" >&2
   exit 1
