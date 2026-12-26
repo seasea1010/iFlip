@@ -33,12 +33,15 @@ import java.util.Locale;
 /**
  * The first-run guide: what a user who has only this app needs before iOS starts. This
  * device (can it run iOS at all), its GPU, Android's limits on an app's processes, the
- * firmware (downloaded from Apple's servers, DownloadService) and what the first start is
- * like. HomeActivity and MainActivity open it while Setup.needed says so, and
- * finishing it returns to HomeActivity: the guest starts from there, not from here.
+ * guest memory limit (chosen before the download, so the first start already runs under
+ * it), the firmware (downloaded from Apple's servers, DownloadService) and what the
+ * first start is like. HomeActivity and MainActivity open it while Setup.needed says
+ * so, and finishing it returns to HomeActivity: the guest starts from there, not from
+ * here. Opened again later it walks the same steps, the memory limit included, so the
+ * choice can be revisited here as well as on the home screen and in Settings.
  */
 public final class SetupActivity extends AppCompatActivity {
-    private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, FIRST_BOOT }
+    private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, MEMORY, FIRMWARE, FIRST_BOOT }
 
     /** An extra: the guide starts at the firmware step (a device whose system Settings deleted). */
     static final String FIRMWARE_STEP = "dev.seasea.iflip.setup.FIRMWARE";
@@ -59,6 +62,9 @@ public final class SetupActivity extends AppCompatActivity {
     private Gpu.Probe gpu;
     private Device gpuFor;
     private boolean probing;
+
+    /** The memory step's control, while that step is shown (null on every other step). */
+    private GuestMemoryLimitControl memoryLimit;
 
     // The firmware step's moving parts, updated in place while a download runs.
     private ProgressBar progress;
@@ -203,6 +209,9 @@ public final class SetupActivity extends AppCompatActivity {
     };
 
     private void go(Step s) {
+        // Leaving the memory step confirms a typed entry first: tapping Next or Back
+        // is the user saying the figure stands, and it must not be lost to the move.
+        if (memoryLimit != null) memoryLimit.commitPending();
         step = s;
         render();
         scroll.scrollTo(0, 0);
@@ -211,6 +220,7 @@ public final class SetupActivity extends AppCompatActivity {
     private void render() {
         body.removeAllViews();
         progress = null;
+        memoryLimit = null;
         // 解包已经占用空间，返回向导时直接显示进度，不再要求第二份安装空间。
         shownCleaning = DownloadService.cleaning();
         if (DownloadService.running() && !shownCleaning) step = Step.FIRMWARE;
@@ -244,6 +254,7 @@ public final class SetupActivity extends AppCompatActivity {
             case DEVICE: device(); break;
             case GPU: gpu(); break;
             case BACKGROUND: background(); break;
+            case MEMORY: memoryLimitStep(); break;
             case FIRMWARE: firmware(); break;
             case FIRST_BOOT: firstBoot(); break;
         }
@@ -404,16 +415,28 @@ public final class SetupActivity extends AppCompatActivity {
         return 32;
     }
 
-    /** Whether memory is at what the guide recommends: 8 GB (6 GB is supported on the iPhone). */
+    /**
+     * Whether memory is at what the guide recommends: 8 GB (6 GB is supported on the
+     * iPhone). A guest memory limit below the host's memory also answers it: the guest
+     * then trims before Android has to stop the app, which is what the 8 GB advice is
+     * guarding against, so the warning goes. Auto (no limit) keeps the warning, and so
+     * does a limit at or above the host's memory, which protects nothing.
+     */
     private boolean memoryOk() {
         int sold = soldMemory();
-        return sold >= 8 || (sold == 6 && Device.current(this) == Device.PHONE);
+        if (sold >= 8 || (sold == 6 && Device.current(this) == Device.PHONE)) return true;
+        long limit = GuestMemoryLimit.get(this);
+        long total = Setup.totalMemory(this);
+        return limit != GuestMemoryLimit.AUTO && (total <= 0 || limit < total);
     }
 
-    /** The device step's memory line. */
+    /** The device step's memory line, with the guest limit where one is in force. */
     private String memoryText() {
         int sold = soldMemory();
         String size = sold + " GB";
+        long limit = GuestMemoryLimit.get(this);
+        if (limit != GuestMemoryLimit.AUTO)
+            return getString(R.string.device_memory_limit, size, GuestMemoryLimit.label(this, limit));
         boolean phone = Device.current(this) == Device.PHONE;
         if (sold >= 8) return size;
         if (phone && sold == 6) return getString(R.string.device_memory_supported, size);
@@ -718,6 +741,34 @@ public final class SetupActivity extends AppCompatActivity {
                 break;
             }
         next.setEnabled(p != Setup.Phantom.ON);
+    }
+
+    /**
+     * The guest memory limit, decided before the firmware download so the first start
+     * already runs under it. The same control as the home screen's card and Settings,
+     * over the same preference: the default (3 GB on a Flip 2) stands already chosen,
+     * so Next alone keeps it, and the slider, the typed entry and Auto all work here.
+     * Nothing blocks Next: even an invalid typed entry only falls back to the saved
+     * figure (GuestMemoryLimitControl.commitPending, called from go).
+     */
+    private void memoryLimitStep() {
+        title.setText(words(getText(R.string.guest_memory_title)));
+        text(body, getText(R.string.setup_memory_body), 16, WHITE);
+        LinearLayout card = ui.card(body, null);
+        memoryLimit = new GuestMemoryLimitControl(this, 16);
+        ui.addGroupItem(card, memoryLimit.view());
+        // A guest can be running when the guide is opened again later; the control's
+        // own note says a change then applies at the next start. Checking is not
+        // main-thread work, so it is asked aside and the note follows when it answers.
+        final GuestMemoryLimitControl control = memoryLimit;
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            boolean running = Kernel.isRunning(app);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed() && memoryLimit == control)
+                    control.refresh(running);
+            });
+        }, "memory limit running").start();
     }
 
     /** What the firmware step looks like, other than its numbers: rebuilt when this changes. */

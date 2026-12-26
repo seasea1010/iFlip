@@ -235,6 +235,16 @@ final class GuestMemoryLimitControl {
     }
 
     /**
+     * Confirms a typed entry from outside, for a host screen about to move on
+     * (the setup guide's Next and Back): the same confirmation Done or leaving
+     * the field would make, so a figure typed and then navigated away from is
+     * written, not dropped with the screen. A no-op where nothing is pending.
+     */
+    void commitPending() {
+        commitInput();
+    }
+
+    /**
      * Confirms a typed entry: a valid preview is written; anything else (an
      * invalid entry, or no entry at all) puts the saved figure back in the field,
      * so what the field shows is always a limit that is actually in force. Under

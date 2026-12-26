@@ -18,4 +18,6 @@
     <string name="guest_memory_warning_above_host">この端末のメモリ（%1$s）を超えています。実際に効く上限は、ゲスト起動時に端末のメモリまで切り下げられます。</string>
     <string name="guest_memory_warning_near_host">この端末のメモリ（%1$s）に近い値です。Android 自体にもメモリが要るので、それでも止められることがあります。</string>
     <string name="guest_memory_warning_outside_slider">スライダーの範囲（%1$s〜%2$s）の外です。スライダーは端に寄りますが、入力した値はそのまま保持されます。</string>
+    <!-- セットアップガイドのメモリステップ。ファームウェアのダウンロード前。 -->
+    <string name="setup_memory_body">ダウンロードの前に、ゲストが使えるメモリの量を決めてください。この端末におすすめの値が最初から選ばれているので、そのまま「次へ」で大丈夫です。あとからホーム画面や設定でも変えられて、変更は次回起動から反映されます。</string>
 </resources>

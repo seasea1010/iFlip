@@ -18,4 +18,6 @@
     <string name="guest_memory_warning_above_host">Above this device\'s memory (%1$s): the effective limit is lowered to the device\'s memory when the guest starts.</string>
     <string name="guest_memory_warning_near_host">Close to this device\'s memory (%1$s): Android itself needs memory too, so it may still stop the app.</string>
     <string name="guest_memory_warning_outside_slider">Outside the slider\'s range (%1$s to %2$s): the slider sits at its end, and the entered value is kept.</string>
+    <!-- The setup guide's memory step, before the firmware download. -->
+    <string name="setup_memory_body">Decide how much memory the guest may use, before the download. The recommended value for this device is already chosen, so Next alone keeps it. You can change it later on the home screen or in Settings, and a change applies at the next start.</string>
 </resources>
