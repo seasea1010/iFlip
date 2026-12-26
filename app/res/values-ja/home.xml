@@ -2,13 +2,13 @@
 <resources>
     <!-- HomeActivity: 玄関。ゲストはここから明示的に起動する。 -->
     <string name="home_title">iFlip</string>
-    <string name="home_subtitle">この端末で動く %1$s</string>
+    <string name="home_subtitle">%1$s をこの端末で動かす</string>
     <string name="home_based_on">iDroid をもとにしています</string>
     <string name="home_shortcut_start">iOS を起動</string>
 
     <string name="home_status_checking">確認中…</string>
     <string name="home_status_not_setup">まだセットアップされていません</string>
-    <string name="home_status_not_setup_detail">セットアップガイドでこの端末をチェックして、ファームウェアをダウンロードします。お願いするまで何も起動しません。</string>
+    <string name="home_status_not_setup_detail">セットアップガイドでこの端末をチェックして、ファームウェアをダウンロードします。あなたが起動するまで何も動きません。</string>
     <string name="home_status_downloading">ダウンロード中</string>
     <string name="home_status_downloading_detail">ファームウェアのダウンロードまたは準備中です。進み具合はセットアップガイドで見られます。</string>
     <string name="home_status_ready">起動できます</string>
