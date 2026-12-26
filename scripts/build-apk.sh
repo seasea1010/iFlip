@@ -216,6 +216,15 @@ for d in app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes \
          app/build/intermediates/javac/debug/classes; do
   if [ -d "$d" ]; then cp -R "$d"/. build/apk/classes/; break; fi
 done
+# Gradle keeps the generated R class out of the javac output, in its own jar.
+# The host tests name R.string directly, so it belongs on their classpath too.
+find app/build/intermediates -path '*r_class_jar*' -name '*.jar' | while read -r rjar; do
+  unzip -q -o "$rjar" 'dev/seasea/iflip/R*.class' -d build/apk/classes 2>/dev/null || true
+done
+if [ ! -f build/apk/classes/dev/seasea/iflip/R.class ]; then
+  echo "build-apk.sh: no generated R class for the host tests" >&2
+  exit 1
+fi
 # The hidden-api stubs are compile-only: none may reach the dex.
 BT_VERSION="$(ls "$SDK/build-tools" 2>/dev/null | sort -V | tail -1)"
 DEXDUMP="$SDK/build-tools/$BT_VERSION/dexdump"
