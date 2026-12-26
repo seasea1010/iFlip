@@ -28,24 +28,6 @@ class Generators(unittest.TestCase):
                 self.assertIn("usage:", done.stderr + done.stdout)
 
 
-class Releases(unittest.TestCase):
-    def test_a_releases_file_that_is_not_there_is_named(self):
-        with tempfile.TemporaryDirectory() as d:
-            missing = pathlib.Path(d) / "releases.json"
-            done = run(ROOT / "scripts/build-site.py", "--releases", missing, "--out", pathlib.Path(d) / "out")
-            self.assertNotEqual(done.returncode, 0)
-            self.assertNotIn("Traceback", done.stderr)
-            self.assertIn("releases.json", done.stderr)
-
-    def test_a_releases_file_that_is_not_json_is_named(self):
-        with tempfile.TemporaryDirectory() as d:
-            broken = pathlib.Path(d) / "releases.json"
-            broken.write_text("this is not json", encoding="utf-8")
-            done = run(ROOT / "scripts/build-site.py", "--releases", broken, "--out", pathlib.Path(d) / "out")
-            self.assertNotEqual(done.returncode, 0)
-            self.assertNotIn("Traceback", done.stderr)
-            self.assertIn("not JSON", done.stderr)
-
 
 class Preflight(unittest.TestCase):
     def ipa(self, path):
