@@ -218,9 +218,19 @@ for d in app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes \
 done
 # Gradle keeps the generated R class out of the javac output, in its own jar.
 # The host tests name R.string directly, so it belongs on their classpath too.
-find app/build/intermediates -path '*r_class_jar*' -name '*.jar' | while read -r rjar; do
-  unzip -q -o "$rjar" 'dev/seasea/iflip/R*.class' -d build/apk/classes 2>/dev/null || true
+# Only the runtime jar carries the real resource ids: the compile-time jar's
+# fields are placeholders (all zero), which would make every id compare equal.
+# Pick the jar whose R$string actually assigns 0x7f...... ids, by looking.
+for rjar in $(find app/build/intermediates -path '*r_class_jar*' -name '*.jar'); do
+  rm -rf build/apk/rcheck && mkdir -p build/apk/rcheck
+  unzip -q -o "$rjar" 'dev/seasea/iflip/R*.class' -d build/apk/rcheck 2>/dev/null || continue
+  if javap -c -p -constants -classpath build/apk/rcheck dev.seasea.iflip.R\$string 2>/dev/null |
+       grep -qE 'int 213[0-9]{7}'; then
+    cp -R build/apk/rcheck/. build/apk/classes/
+    break
+  fi
 done
+rm -rf build/apk/rcheck
 if [ ! -f build/apk/classes/dev/seasea/iflip/R.class ]; then
   echo "build-apk.sh: no generated R class for the host tests" >&2
   exit 1
