@@ -220,12 +220,20 @@ done
 # Gradle's R jars hold only placeholder ids (all zero, which would make every
 # id compare equal); the real ids are in the symbol list, R.txt. Build the
 # host-test R class from that, with the same values the APK carries.
-RTXT=$(grep -rl '^int string ' app/build --include='R.txt' 2>/dev/null | head -1)
+RTXT=""
+for rdir in runtime_symbol_list compile_symbol_list; do
+  RTXT=$(find app/build -path "*$rdir*" -name 'R.txt' 2>/dev/null | head -1)
+  [ -n "$RTXT" ] && break
+done
+if [ -z "$RTXT" ]; then
+  RTXT=$(grep -rl '^int string ' app/build --include='R.txt' 2>/dev/null | head -1)
+fi
 if [ -z "$RTXT" ]; then
   echo "build-apk.sh: no R.txt symbol list for the host tests" >&2
   exit 1
 fi
 echo "build-apk.sh: host-test R class from $RTXT"
+grep -E '^int string gpu_(ok|unsupported|apps_device) ' "$RTXT" || true
 mkdir -p build/apk/gen/dev/seasea/iflip
 sort -k2,2 -k3,3 "$RTXT" | awk '
   BEGIN { print "package dev.seasea.iflip;"; print "public final class R {" }
