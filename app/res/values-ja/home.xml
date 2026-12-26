@@ -16,7 +16,7 @@
     <string name="home_status_running">実行中</string>
     <string name="home_status_running_detail">%1$s が動いています。この画面を離れても止まりません。</string>
     <string name="home_status_crashed">前回は異常終了しました</string>
-    <string name="home_status_crashed_detail">%1$s はインストール済みで、まだ動いていません。記録された内容は下のレポートにあります。</string>
+    <string name="home_status_crashed_detail">%1$s はインストール済みで、まだ動いていません。記録された内容は、上のクラッシュレポートをタップすると見られます。</string>
 
     <string name="home_boot">%1$s を起動</string>
     <string name="home_return">%1$s に戻る</string>

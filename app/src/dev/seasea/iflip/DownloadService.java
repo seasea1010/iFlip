@@ -34,13 +34,14 @@ public final class DownloadService extends Service {
     private static final String CHANNEL = "download";
     private static final int NOTIFICATION = 1;
 
-    private static FirmwareDownload running;  // main thread; also while the install runs
+    // Written on the main thread, read from the guide, Home and the worker: volatile.
+    private static volatile FirmwareDownload running;  // also while the install runs
     private static volatile FirmwareInstall installing;
     private static volatile boolean localRun;
     private static volatile boolean cancelled;
-    private static boolean cleaning;  // main thread
+    private static volatile boolean cleaning;
     // A request sent from the guide, before onStartCommand has been dispatched.
-    private static long cleanupRequestedUntil;
+    private static volatile long cleanupRequestedUntil;
     static boolean cleaning() {
         return cleaning || android.os.SystemClock.uptimeMillis() < cleanupRequestedUntil;
     }
@@ -57,21 +58,59 @@ public final class DownloadService extends Service {
         Toast.makeText(c, R.string.staging_failed, Toast.LENGTH_LONG).show();
     }
     static boolean localRunning() { return localRun; }
+
+    private static void toast(Context c, String text) {
+        Context app = c.getApplicationContext();
+        new Handler(Looper.getMainLooper()).post(
+                () -> Toast.makeText(app, text, Toast.LENGTH_LONG).show());
+    }
+
+    private static String reason(Throwable e) {
+        String message = e.getMessage();
+        return message != null && !message.isEmpty() ? message : e.toString();
+    }
+
+    /**
+     * Sends one start request. A refusal (background-start limits and the
+     * like) is told to the user and left in the status the guide reads,
+     * never thrown into the guide's click handler or lost in the log.
+     */
+    private static boolean request(Context c, Intent intent, String what) {
+        try {
+            if (c.startService(intent) != null) return true;
+            throw new IllegalStateException("service not found");
+        } catch (RuntimeException e) {
+            Log.e("iFlip", "could not " + what + " the firmware download service", e);
+            toast(c, c.getString(R.string.firmware_error, reason(e)));
+            return false;
+        }
+    }
+
     // Started from the guide on screen, so a plain start is allowed; the service then puts itself
     // in the foreground, and a phone that refuses that leaves no foreground owed (see onStartCommand).
     static void startLocal(Context c, Uri uri) {
-        c.startService(new Intent(c, DownloadService.class).setAction(START).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        if (!request(c, new Intent(c, DownloadService.class).setAction(START).setData(uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "start")) {
+            FirmwareInstall.status.error = c.getString(R.string.install_failed, "service not started");
+            FirmwareInstall.status.phase = FirmwareInstall.Phase.FAILED;
+        }
     }
     private final Handler main = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
 
     static void start(Context c) {
-        c.startService(new Intent(c, DownloadService.class).setAction(START));
+        if (!request(c, new Intent(c, DownloadService.class).setAction(START), "start")) {
+            FirmwareDownload.status.error = "service not started";
+            FirmwareDownload.status.noSpace = false;
+            FirmwareDownload.status.phase = FirmwareDownload.Phase.FAILED;
+        }
     }
 
     static void pause(Context c) {
-        c.startService(new Intent(c, DownloadService.class).setAction(PAUSE));
+        // No status change: the download may well still be running, and the
+        // toast says the pause did not reach it.
+        request(c, new Intent(c, DownloadService.class).setAction(PAUSE), "pause");
     }
 
     static boolean running() {
@@ -95,7 +134,7 @@ public final class DownloadService extends Service {
             if (localRun) { cancelled = true; if (installing != null) installing.stop(); return START_NOT_STICKY; }
             if (installing != null) return START_NOT_STICKY;  // it would start over: it goes on
             if (running != null) running.stop();
-            else stopSelf();
+            else stopSelf(startId);
             return START_NOT_STICKY;
         }
         final Uri local = intent == null ? null : intent.getData();
@@ -119,13 +158,29 @@ public final class DownloadService extends Service {
             Log.w("iFlip", "firmware download: not let into the foreground", e);
         }
         if (running != null) return START_NOT_STICKY;
-        final FirmwareDownload d = new FirmwareDownload(this);
-        running = d;
-        cancelled = false;
-        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iFlip:download");
-        wake.acquire();
-        wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "iFlip:download");
-        if (local == null && !cleanup) wifi.acquire();
+        final FirmwareDownload d;
+        try {
+            d = new FirmwareDownload(this);
+            running = d;
+            cancelled = false;
+            wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iFlip:download");
+            wake.acquire();
+            wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "iFlip:download");
+            if (local == null && !cleanup) wifi.acquire();
+        } catch (Throwable e) {
+            // Nothing is running, whatever the guide was told: say so in the
+            // status it reads and do not leave the slot claimed.
+            fail(cleanup, local, e);
+            running = null;
+            installing = null;
+            localRun = false;
+            cleaning = false;
+            releaseLocks();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            getSystemService(NotificationManager.class).cancel(NOTIFICATION);
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         new Thread(() -> {
             try {
                 if (cleanup) {
@@ -142,6 +197,11 @@ public final class DownloadService extends Service {
                         if (!cancelled) installing.run();
                     }
                 }
+            } catch (Throwable e) {
+                // An uncaught worker exception used to end the process with
+                // the guide still showing progress. It is a failed download
+                // or install, with the reason where the guide reads it.
+                fail(cleanup, local, e);
             } finally {
                 main.post(() -> {
                     main.removeCallbacks(update);
@@ -149,17 +209,54 @@ public final class DownloadService extends Service {
                     installing = null;
                     localRun = false;
                     cleaning = false;
-                    if (wake.isHeld()) wake.release();
-                    if (wifi.isHeld()) wifi.release();
+                    releaseLocks();
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     // Refused the foreground, the progress was a plain notification: remove it too.
                     getSystemService(NotificationManager.class).cancel(NOTIFICATION);
-                    stopSelf();
+                    // A download paused by a metered turn keeps its reason where the
+                    // user can see it, until they resume it by hand on unmetered Wi-Fi.
+                    if (!cleanup && local == null && FirmwareDownload.status.meteredPaused
+                            && FirmwareDownload.status.phase == FirmwareDownload.Phase.PAUSED)
+                        getSystemService(NotificationManager.class)
+                                .notify(NOTIFICATION, meteredNotification());
+                    // Only this start: a newer request queued behind the
+                    // worker must not be stopped by its cleanup.
+                    stopSelf(startId);
                 });
             }
         }, "firmware download").start();
         if (!cleanup) main.postDelayed(update, 1000);
         return START_NOT_STICKY;
+    }
+
+    /**
+     * Records an unexpected failure in the status of the stage that was under
+     * way (install where one had begun or a local file was chosen, download
+     * otherwise), with its reason. Cleanup has no such status: its toast is
+     * the report.
+     */
+    private void fail(boolean cleanup, Uri local, Throwable e) {
+        Log.e("iFlip", "firmware download/install failed unexpectedly", e);
+        if (cleanup) {
+            main.post(() -> Toast.makeText(this, R.string.staging_failed, Toast.LENGTH_LONG).show());
+        } else if (local != null || installing != null
+                || FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE) {
+            FirmwareInstall.status.error = getString(R.string.install_failed, reason(e));
+            FirmwareInstall.status.phase = FirmwareInstall.Phase.FAILED;
+        } else {
+            FirmwareDownload.status.error = reason(e);
+            FirmwareDownload.status.noSpace = false;
+            FirmwareDownload.status.phase = FirmwareDownload.Phase.FAILED;
+        }
+    }
+
+    private void releaseLocks() {
+        try {
+            if (wake != null && wake.isHeld()) wake.release();
+        } catch (RuntimeException ignored) { }
+        try {
+            if (wifi != null && wifi.isHeld()) wifi.release();
+        } catch (RuntimeException ignored) { }
     }
 
     // Android 15+ limits background dataSync time. End the service promptly;
@@ -171,7 +268,7 @@ public final class DownloadService extends Service {
         FirmwareInstall install = installing;
         main.removeCallbacks(update);
         stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
+        stopSelf(startId);
         if (install != null) install.stop();
         if (download != null) download.stop();
     }
@@ -199,6 +296,13 @@ public final class DownloadService extends Service {
         }
     };
 
+    /** Progress in permille, clamped: a stray count never shows past 100 %. */
+    private static int permille(long done, long total) {
+        if (total <= 0 || done <= 0) return 0;
+        if (done >= total) return 1000;
+        return (int) (done * 1000 / total);
+    }
+
     private Notification notification() {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.notification_channel),
@@ -212,17 +316,40 @@ public final class DownloadService extends Service {
             permille = 0;
         } else if (install) {
             FirmwareInstall.Status i = FirmwareInstall.status;
-            permille = (int) (i.done * 1000 / FirmwareInstall.total());
+            permille = permille(i.done, FirmwareInstall.total());
             text = SetupActivity.installStep(this) + " · " + permille / 10 + " % · " + FirmwareInstall.progressDetail(this);
         } else if (localRun) {
             permille = 0;
             text = Device.current(this).words(getString(R.string.local_install)).toString();
         } else {
-            permille = (int) (s.done * 1000 / FirmwareDownload.total(this));
+            permille = permille(s.done, FirmwareDownload.total(this));
             text = getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(FirmwareDownload.total(this)));
-            if (s.phase == FirmwareDownload.Phase.DOWNLOADING && s.speed > 0)
-                text += " · " + getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
-                        Setup.duration(this, (long) ((FirmwareDownload.total(this) - s.done) / s.speed)));
+            switch (s.phase) {
+                case DOWNLOADING:
+                    if (s.speed > 0)
+                        text += " · " + getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
+                                Setup.duration(this, s.etaSeconds >= 0 ? s.etaSeconds
+                                        : (long) ((FirmwareDownload.total(this) - s.done) / s.speed)));
+                    break;
+                case RECONNECTING:
+                    text += " · " + getString(R.string.firmware_reconnecting);
+                    if (s.retryIn > 0) text += " · " + getString(R.string.firmware_waiting, s.retryIn);
+                    break;
+                case WAITING:
+                    text += " · " + getString(R.string.firmware_waiting, s.retryIn);
+                    break;
+                case CONNECTING:
+                    text += " · " + getString(R.string.firmware_connecting);
+                    break;
+                case VERIFYING:
+                    text += " · " + getString(R.string.firmware_verifying);
+                    break;
+                case PAUSED:
+                    if (s.meteredPaused) text += " · " + getString(R.string.firmware_paused_metered);
+                    break;
+                default:
+                    break;
+            }
         }
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, SetupActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -243,6 +370,28 @@ public final class DownloadService extends Service {
                     Icon.createWithResource(this, R.drawable.ic_launcher_monochrome),
                     getString(localRun ? R.string.local_cancel : R.string.firmware_pause), pause).build());
         return b.build();
+    }
+
+    /** The reason a metered turn paused the download, left standing after the service ends. */
+    private Notification meteredNotification() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.notification_channel),
+                NotificationManager.IMPORTANCE_LOW));
+        FirmwareDownload.Status s = FirmwareDownload.status;
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, SetupActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                .setContentTitle(Device.current(this).words(getString(R.string.notification_title)))
+                .setContentText(getString(R.string.firmware_progress, Setup.bytes(s.done),
+                        Setup.bytes(FirmwareDownload.total(this)))
+                        + " · " + getString(R.string.firmware_paused_metered))
+                .setProgress(1000, permille(s.done, FirmwareDownload.total(this)), false)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(open)
+                .build();
     }
 
     @Override

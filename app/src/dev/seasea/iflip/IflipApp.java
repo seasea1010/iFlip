@@ -22,6 +22,9 @@ public final class IflipApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // First, so a crash in the setup below is recorded too: the next start
+        // shows it whole from HomeActivity's crash card (JavaCrash).
+        JavaCrash.install(this);
         // Night mode before any activity: AppCompatDelegate, ThemePrefs.wrap() and the
         // Material DayNight theme then all read the same choice (see ThemePrefs).
         AppCompatDelegate.setDefaultNightMode(ThemePrefs.nightMode(this));

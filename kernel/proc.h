@@ -247,11 +247,19 @@ bool host_mem_available_bytes(uint64_t* out);
 // malformed, or zero means no cap: the guest sees the host's physical memory, as before.
 // A cap under 1 GiB is raised to 1 GiB (a smaller guest cannot boot), and one over the
 // host's physical memory is lowered to it. Pure, so host tests can pin the parsing and
-// clamping; host_bytes 0 (the host size could not be read) leaves the cap unlowered, and
-// a host under 1 GiB wins over the floor. Surrounding blanks are ignored; a sign, a
-// suffix, or anything else after the digits makes the value malformed. A digit string too
-// large for 64 bits saturates, so it clamps to the host size rather than wrapping.
+// clamping; host_bytes 0 (the host size could not be read) lowers the cap only to a
+// sanity ceiling (the app's own entry ceiling), so a huge or saturated input never
+// becomes the guest's physical memory on a host whose size is unknown, and a host under
+// 1 GiB wins over the floor. The result is rounded down to a guest page (16 KiB)
+// boundary, so the cap the guest is told about is a whole number of its pages and never
+// above what was asked for or what the host has; only a host smaller than one guest
+// page keeps its exact size rather than rounding to no cap at all. Surrounding blanks
+// are ignored; a sign, a suffix, or anything else after the digits makes the value
+// malformed. A digit string too large for 64 bits saturates, so it clamps rather than
+// wrapping.
 inline constexpr uint64_t kGuestMemoryLimitMinBytes = 1ull << 30;
+inline constexpr uint64_t kGuestMemoryLimitMaxUnknownHostBytes = 64ull << 30;
+inline constexpr uint64_t kGuestPageBytes = 16384;
 inline uint64_t parse_guest_memory_limit(const char* text, uint64_t host_bytes) {
   if (!text) return 0;
   const char* p = text;
@@ -266,7 +274,10 @@ inline uint64_t parse_guest_memory_limit(const char* text, uint64_t host_bytes) 
   if (*p || !value) return 0;
   if (value < kGuestMemoryLimitMinBytes) value = kGuestMemoryLimitMinBytes;
   if (host_bytes && value > host_bytes) value = host_bytes;
-  return value;
+  if (!host_bytes && value > kGuestMemoryLimitMaxUnknownHostBytes)
+    value = kGuestMemoryLimitMaxUnknownHostBytes;
+  const uint64_t rounded = value & ~(kGuestPageBytes - 1);
+  return rounded ? rounded : value;
 }
 // The cap in force (0: none), read once from the environment: every guest process is
 // forked from the first ikernel process, so the answer is the same in all of them.
@@ -393,19 +404,32 @@ struct ShedPressure {
   long budget_total_kb;  // the host total shed_budget is given (never the cap)
   long budget_avail_kb;  // avail_kb, or pct's share of budget_total_kb under a cap
   bool incomplete;       // neither meminfo nor the cap's use could be read
+  long host_pct;         // the host's available share, -1 where meminfo could not be read
+  long cap_pct;          // the cap's unused share, -1 where there is no measured cap
 };
 inline ShedPressure shed_pressure(long total_kb, long avail_kb, uint64_t limit_bytes,
                                   uint64_t used_bytes, bool used_ok,
                                   long host_total_fallback_kb) {
   const bool host_ok = total_kb > 0 && avail_kb >= 0 && avail_kb <= total_kb;
   const bool cap_ok = limit_bytes && used_ok;
-  if (!host_ok && !cap_ok) return {0, shed_levels(0), 0, 0, true};
+  if (!host_ok && !cap_ok) return {0, shed_levels(0), 0, 0, true, -1, -1};
   const long basis_total_kb = total_kb > 0 ? total_kb : host_total_fallback_kb;
   const long host_pct = host_ok ? avail_kb * 100 / total_kb : 100;
   const long pct = cap_ok ? guest_memory_effective_pct(host_pct, used_bytes, limit_bytes)
                           : host_pct;
   const long budget_avail_kb = cap_ok ? pct * basis_total_kb / 100 : avail_kb;
-  return {pct, shed_levels(basis_total_kb), basis_total_kb, budget_avail_kb, false};
+  const long cap_pct = cap_ok ? guest_memory_effective_pct(100, used_bytes, limit_bytes) : -1;
+  return {pct, shed_levels(basis_total_kb), basis_total_kb, budget_avail_kb, false,
+          host_ok ? host_pct : -1, cap_pct};
+}
+// Why a tick sheds, for the jetsam log: whichever share is tighter decided the
+// effective percentage. Equal shares are both named; an unmeasured side never is.
+inline const char* shed_reason(const ShedPressure& shed) {
+  if (shed.cap_pct >= 0 && (shed.host_pct < 0 || shed.cap_pct < shed.host_pct))
+    return "guest memory limit";
+  if (shed.host_pct >= 0 && shed.cap_pct == shed.host_pct)
+    return "host memory pressure and guest memory limit";
+  return "host memory pressure";
 }
 // The memorystatus level published for a tick: the effective percentage, held at
 // 20 while early shedding is actually taking extensions above that level, so
@@ -414,14 +438,32 @@ inline ShedPressure shed_pressure(long total_kb, long avail_kb, uint64_t limit_b
 inline int16_t shed_published_level(long pct, int budget) {
   return static_cast<int16_t>(budget && pct >= 20 ? 20 : pct);
 }
-// vm.page_free_count's fixed answer, held under a guest memory cap: 100000 guest
-// pages (16 KiB each) is more free memory than a small cap has in total. No cap:
-// the fixed answer, unchanged.
+// vm.page_free_count's ceiling: 100000 guest pages (16 KiB each) is more free memory
+// than a small cap has in total, so under a cap the ceiling is the cap's own pages.
 inline int32_t guest_page_free_count(uint64_t limit_bytes) {
   constexpr int64_t kFixedPages = 100000;
   if (!limit_bytes) return static_cast<int32_t>(kFixedPages);
-  const int64_t cap_pages = static_cast<int64_t>(limit_bytes / 16384);
+  const int64_t cap_pages = static_cast<int64_t>(limit_bytes / kGuestPageBytes);
   return static_cast<int32_t>(cap_pages < kFixedPages ? cap_pages : kFixedPages);
+}
+// vm.page_free_count as the guest should see it now: the ceiling above, scaled down
+// to the share of the guest's physical memory the effective pressure level says is
+// still available, so it never promises a roomy free list while memorystatus says
+// memory is nearly gone, nor more free pages than are left under the cap. With
+// memory ample (a high level on a host-sized guest) the ceiling stands, as before.
+// level_pct is memorystatus_level()'s percentage; physical_bytes is what the guest
+// is told it has (the cap, else the host). An unknown physical size scales the
+// ceiling itself by the level, which still falls as pressure rises.
+inline int32_t guest_page_free_count(uint64_t limit_bytes, long level_pct,
+                                     uint64_t physical_bytes) {
+  const int64_t ceiling = guest_page_free_count(limit_bytes);
+  const long level = level_pct < 0 ? 0 : level_pct > 100 ? 100 : level_pct;
+  const int64_t basis_pages = physical_bytes
+                                  ? static_cast<int64_t>(physical_bytes / kGuestPageBytes)
+                                  : ceiling;
+  const int64_t available_pages =
+      static_cast<int64_t>(static_cast<__int128>(basis_pages) * level / 100);
+  return static_cast<int32_t>(available_pages < ceiling ? available_pages : ceiling);
 }
 // /proc/<pid>/statm's resident and shared page counts (its second and third
 // fields). False where either is missing or not a number: a short read is a
@@ -490,6 +532,97 @@ class ShedHistory {
   };
   static uint64_t hash(const char* path);
   Entry entries_[kCap] = {};
+};
+// The whole guest's shedding backoff, beside ShedHistory's per-path wait. Shedding a
+// batch that does not bring the guest's measured use down (the shed processes came
+// straight back, or the rest grew over them) only kills the next bystanders: after
+// each batch the next one waits until the batch can be judged (the next tick under
+// severe pressure, so a working severe shed is not slowed; a little longer
+// otherwise), and a batch judged ineffective starts a cooldown that doubles with
+// each ineffective batch in a row, under severe pressure too, though severe
+// cooldowns start shorter and cap lower. An effective batch, or pressure clearing
+// altogether, resets the count. Where the use could not be measured, the effective
+// percentage standing still or falling is judged ineffective instead, so a broken
+// measurement cannot leave shedding unbraked. Pure and inline, like shed_pressure,
+// so host tests can pin it. For one thread (pid 1's).
+class ShedBackoff {
+ public:
+  static constexpr int64_t kJudgeSevereNs = 1000000000LL;
+  static constexpr int64_t kJudgeNs = 2000000000LL;
+  static constexpr int64_t kCooldownSevereBaseNs = 5000000000LL;
+  static constexpr int64_t kCooldownBaseNs = 10000000000LL;
+  static constexpr int64_t kCooldownSevereMaxNs = 30000000000LL;
+  static constexpr int64_t kCooldownMaxNs = 120000000000LL;
+  // A batch counts as having worked only if the use fell by at least this much:
+  // the larger of a floor (one small extension) and a share of the use at the batch.
+  static constexpr uint64_t kMinDropBytes = 16ull << 20;
+
+  // Whether a batch may be shed at now_ns, given the guest's measured use
+  // (used_ok false: unmeasured) and the tick's effective percentage. Judging the
+  // last batch happens here, once its wait is up: an ineffective one sets
+  // *cooldown_ns (where given) to the cooldown it starts, so the caller can log it
+  // once, and returns false; ticks inside a cooldown or before judgement also
+  // return false, with *cooldown_ns left 0.
+  bool may_shed(int64_t now_ns, uint64_t used_bytes, bool used_ok, long pct, bool severe,
+                int64_t* cooldown_ns = nullptr) {
+    if (cooldown_ns) *cooldown_ns = 0;
+    if (now_ns < cooldown_until_ns_) return false;
+    if (!pending_) return true;
+    const int64_t judge_after = severe || batch_severe_ ? kJudgeSevereNs : kJudgeNs;
+    if (now_ns - batch_at_ns_ < judge_after) return false;
+    pending_ = false;
+    if (effective(used_bytes, used_ok, pct)) {
+      strikes_ = 0;
+      return true;
+    }
+    ++strikes_;
+    const int64_t cooldown = cooldown_ns_for(strikes_, severe);
+    cooldown_until_ns_ = now_ns + cooldown;
+    if (cooldown_ns) *cooldown_ns = cooldown;
+    return false;
+  }
+  // A batch was shed at now_ns with the guest using used_bytes at pct.
+  void note_batch(int64_t now_ns, uint64_t used_bytes, bool used_ok, long pct, bool severe) {
+    pending_ = true;
+    batch_at_ns_ = now_ns;
+    batch_used_bytes_ = used_bytes;
+    batch_used_ok_ = used_ok;
+    batch_pct_ = pct;
+    batch_severe_ = severe;
+  }
+  // Nothing needs shedding any more: the next shortage starts unbraked.
+  void pressure_cleared() {
+    pending_ = false;
+    strikes_ = 0;
+    cooldown_until_ns_ = 0;
+  }
+  int strikes() const { return strikes_; }
+  // The cooldown the strikes-th ineffective batch in a row starts.
+  static constexpr int64_t cooldown_ns_for(int strikes, bool severe) {
+    int64_t cooldown = severe ? kCooldownSevereBaseNs : kCooldownBaseNs;
+    const int64_t cap = severe ? kCooldownSevereMaxNs : kCooldownMaxNs;
+    for (int i = 1; i < strikes && cooldown < cap; ++i) cooldown *= 2;
+    return cooldown < cap ? cooldown : cap;
+  }
+
+ private:
+  bool effective(uint64_t used_bytes, bool used_ok, long pct) const {
+    if (batch_used_ok_ && used_ok) {
+      const uint64_t want = batch_used_bytes_ / 200 > kMinDropBytes
+                                ? batch_used_bytes_ / 200
+                                : kMinDropBytes;
+      return used_bytes + want <= batch_used_bytes_;
+    }
+    return pct > batch_pct_;
+  }
+  bool pending_ = false;
+  bool batch_used_ok_ = false;
+  bool batch_severe_ = false;
+  int strikes_ = 0;
+  int64_t batch_at_ns_ = 0;
+  int64_t cooldown_until_ns_ = 0;
+  uint64_t batch_used_bytes_ = 0;
+  long batch_pct_ = 0;
 };
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);

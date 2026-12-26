@@ -37,6 +37,7 @@
     <string name="device_memory_experimental">Support for %1$s is experimental. Enable memory expansion if available. Android may stop iOS when memory runs low.</string>
     <string name="device_memory_low">%1$s: 8 GB is recommended. iOS may be slow, or Android may stop it.</string>
     <string name="device_memory_limit">%1$s (guest limit %2$s)</string>
+    <string name="device_memory_limit_too_high">%1$s (guest limit %2$s, at or above this device\'s memory, so it does not protect against Android stopping iOS)</string>
     <string name="device_storage">Free storage</string>
     <string name="device_storage_ok">%1$s free</string>
     <string name="device_storage_low">%1$s free: %2$s are needed. Free some space, then check again.</string>
@@ -106,6 +107,9 @@
     <string name="firmware_waiting">The connection was lost. Trying again in %1$d s…</string>
     <string name="firmware_verifying">Checking the download…</string>
     <string name="firmware_paused">Paused</string>
+    <string name="firmware_reconnecting">Reconnecting…</string>
+    <string name="firmware_paused_metered">Paused: the connection became metered or mobile data. Reconnect to unmetered Wi-Fi and resume.</string>
+    <string name="firmware_connections_active">%1$d of up to %2$d connections</string>
     <string name="firmware_cancel">Cancel the download</string>
     <string name="firmware_cancel_detail">The %1$s downloaded so far will be deleted, and the download will start over from the beginning.</string>
     <string name="firmware_cancel_confirm">Delete</string>
@@ -127,6 +131,15 @@
     <string name="time_left">about %1$s left</string>
     <string name="notification_title_install">Preparing the iOS firmware</string>
     <string name="firmware_delete">Delete the download</string>
+    <string name="firmware_delete_detail">The downloaded firmware (%1$s) will be deleted. To install it, the whole firmware will have to be downloaded again.</string>
+    <string name="setup_download_confirm_title">Start the download now?</string>
+    <string name="setup_download_confirm_detail">%1$s will be downloaded from Apple\'s servers. Choose how many connections to use at once; the choice is saved for later downloads too.</string>
+    <string name="setup_download_confirm_detail_resume">%1$s of %2$s is already downloaded, and the rest will come from Apple\'s servers. Choose how many connections to use at once; the choice is saved for later downloads too.</string>
+    <string name="firmware_connection_ready">Connection: unmetered Wi-Fi. The download can start.</string>
+    <string name="firmware_connection_metered_wifi">Connection: metered Wi-Fi, such as tethering. The download cannot start on a metered connection; connect to unmetered Wi-Fi first.</string>
+    <string name="firmware_connection_cellular">Connection: mobile data. The download cannot start on mobile data; connect to unmetered Wi-Fi first.</string>
+    <string name="firmware_connection_other">Connection: not Wi-Fi. The download starts only on unmetered Wi-Fi; connect to Wi-Fi first.</string>
+    <string name="firmware_connection_offline">Connection: no internet. The download starts only on unmetered Wi-Fi; connect to Wi-Fi first.</string>
     <string name="staging_clean">Clear unfinished installation</string>
     <string name="staging_title">Clear unfinished installation for %1$s?</string>
     <string name="staging_detail">This deletes only the unpacked temporary files. You can resume the download or use your local IPSW again. Installed systems and their data are kept.</string>
@@ -139,7 +152,7 @@
     <string name="first_boot_title">The first start</string>
     <string name="first_boot_body">The first start of iOS builds its app registry and Home Screen. That takes <b>about a minute</b>. Later starts are faster.\n\n• Keep iFlip open and the screen on. Do not swipe it away from the recent apps: that may interrupt setup.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
     <string name="first_boot_body_mac">The first start of macOS boots to LoginWindow and builds the desktop session. That takes <b>about a minute</b>. Later starts are faster.\n\n• Sign in at LoginWindow with account <b>darwin</b> and initial password <b>darwin</b>.\n• Touch works directly on the screen by default. Pull down (or tap) the small notch tab at the top-center to open the Mac bar and switch live between native touch and <b>Trackpad</b> mode (one finger moves the pointer, tap to click, hold half a second then slide to drag, two fingers to right-click or scroll).\n• Open the Android keyboard and Mac modifier keys from the top bar or the floating <b>⌨</b> button in the bottom-right corner (which can be hidden in Settings).\n• Keep iFlip open and the screen on. Better plugged in: it works the processor hard.</string>
-    <string name="first_boot_start">Start iOS</string>
+    <string name="first_boot_start">Continue to the home screen</string>
     <string name="first_boot_no_firmware">The firmware is not installed yet.</string>
 
     <string name="minutes">%1$d min</string>
@@ -230,7 +243,7 @@
     <string name="settings_cat_about">About and updates</string>
     <string name="settings_advanced">Advanced</string>
     <string name="settings_download_connections">Firmware download connections</string>
-    <string name="settings_download_connections_help">Apple\'s servers give each connection only so much speed, so the firmware is fetched over several ranges at once. Use one connection if the network blocks or slows parallel downloads. Fewer connections use less CPU, memory and battery but may download more slowly. A change applies the next time a download starts; if one is running, pause and continue.</string>
+    <string name="settings_download_connections_help">Apple\'s servers give each connection only so much speed, so the firmware is fetched over several ranges at once. This is the most it will use: it uses fewer on its own when the server or the network pushes back, and climbs back when things run cleanly. Use one connection if the network blocks or slows parallel downloads. Fewer connections use less CPU, memory and battery but may download more slowly. A change applies the next time a download starts; if one is running, pause and continue.</string>
     <string name="settings_download_connections_one">1 connection</string>
     <string name="settings_download_connections_many">%1$d connections</string>
     <string name="settings_device_current">running now</string>

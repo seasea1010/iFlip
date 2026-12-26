@@ -3,6 +3,7 @@
 package dev.seasea.iflip;
 
 import android.Manifest;
+import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -13,6 +14,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,8 +28,11 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import com.google.android.material.radiobutton.MaterialRadioButton;
 
 import java.util.Locale;
 
@@ -117,11 +123,7 @@ public final class SetupActivity extends AppCompatActivity {
         bar.setPadding(0, dp(12), 0, 0);
         back = new Button(this);
         back.setText(R.string.back);
-        back.setOnClickListener(v -> {
-            java.util.List<Step> steps = steps();
-            int at = steps.indexOf(step);
-            if (at > 0) go(steps.get(at - 1));
-        });
+        back.setOnClickListener(v -> goBack());
         flat(back);
         bar.addView(back);
         bar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
@@ -132,6 +134,18 @@ public final class SetupActivity extends AppCompatActivity {
         setContentView(root);
         // 下载 / 初始化向导也隐藏状态栏与导航栏；root 自身的内边距会叠加刘海安全区。
         immersive = ImmersiveMode.attach(this, root);
+        // System back walks the guide backwards, as the Back button does; only
+        // the first step leaves. A dialog open over the guide takes back first
+        // (it cancels), so this is not reached while one is showing.
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (steps().indexOf(step) <= 0) finish();
+                else if (!shownCleaning && !DownloadService.running()) goBack();
+                // While a download or a cleanup runs the Back button stands
+                // disabled too: back does nothing rather than leave mid-work.
+            }
+        });
 
         opened = Device.current(this);
         if (saved != null) {
@@ -207,6 +221,20 @@ public final class SetupActivity extends AppCompatActivity {
             main.postDelayed(this, 500);
         }
     };
+
+    /**
+     * Back, from the button or the system: the previous step. Going back drops
+     * a pending return to the firmware step (firmwareNext), so walking forward
+     * again passes every step in between — the background and memory steps
+     * included — instead of skipping to the download. Leaving the memory step
+     * this way confirms its typed entry, through go.
+     */
+    private void goBack() {
+        firmwareNext = false;
+        java.util.List<Step> steps = steps();
+        int at = steps.indexOf(step);
+        if (at > 0) go(steps.get(at - 1));
+    }
 
     private void go(Step s) {
         // Leaving the memory step confirms a typed entry first: tapping Next or Back
@@ -321,11 +349,36 @@ public final class SetupActivity extends AppCompatActivity {
     }
 
     /**
-     * Makes the app the device chosen on the welcome step, as Settings does: the guide goes
-     * on for it, or, where its firmware is installed already, the app opens as it. Not while
-     * a firmware is downloaded or installed: that is the current device's.
+     * A device chosen on the welcome step. Where the current device has its
+     * firmware installed, switching powers its guest off, so it is asked first
+     * exactly as Settings asks (the same words); with nothing installed yet
+     * there is nothing to stop, and the choice is made at once. Not while a
+     * firmware is downloaded or installed: that is the current device's.
      */
     private void choose(Device d) {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (switching) return;
+        if (!Kernel.hasFirmware(this)) {
+            switchTo(d);
+            return;
+        }
+        Dialogs.builder(this)
+                .setTitle(getString(R.string.settings_device_switch, d.name))
+                .setMessage(Kernel.companionRunning(this) ? getString(R.string.companion_switch)
+                        : getString(R.string.settings_device_switch_detail, Device.current(this).name))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> switchTo(d))
+                .show();
+    }
+
+    /**
+     * Makes the app the device chosen on the welcome step, as Settings does: the guide goes
+     * on for it, or, where its firmware is installed already, the app opens as it.
+     */
+    private void switchTo(Device d) {
         if (DownloadService.running()) {
             android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
             return;
@@ -430,13 +483,21 @@ public final class SetupActivity extends AppCompatActivity {
         return limit != GuestMemoryLimit.AUTO && (total <= 0 || limit < total);
     }
 
-    /** The device step's memory line, with the guest limit where one is in force. */
+    /** The device step's memory line, with the guest limit where one is in force. A
+     *  limit at or above the device's memory keeps the warning (memoryOk), and
+     *  the line then says that is why, instead of leaving an unexplained amber. */
     private String memoryText() {
         int sold = soldMemory();
         String size = sold + " GB";
         long limit = GuestMemoryLimit.get(this);
-        if (limit != GuestMemoryLimit.AUTO)
-            return getString(R.string.device_memory_limit, size, GuestMemoryLimit.label(this, limit));
+        if (limit != GuestMemoryLimit.AUTO) {
+            long total = Setup.totalMemory(this);
+            boolean tooHigh = total > 0 && limit >= total && sold < 8
+                    && !(sold == 6 && Device.current(this) == Device.PHONE);
+            return getString(tooHigh ? R.string.device_memory_limit_too_high
+                            : R.string.device_memory_limit,
+                    size, GuestMemoryLimit.label(this, limit));
+        }
         boolean phone = Device.current(this) == Device.PHONE;
         if (sold >= 8) return size;
         if (phone && sold == 6) return getString(R.string.device_memory_supported, size);
@@ -746,10 +807,12 @@ public final class SetupActivity extends AppCompatActivity {
     /**
      * The guest memory limit, decided before the firmware download so the first start
      * already runs under it. The same control as the home screen's card and Settings,
-     * over the same preference: the default (3 GB on a Flip 2) stands already chosen,
-     * so Next alone keeps it, and the slider, the typed entry and Auto all work here.
-     * Nothing blocks Next: even an invalid typed entry only falls back to the saved
-     * figure (GuestMemoryLimitControl.commitPending, called from go).
+     * over the same preference: the current setting (the default, 3 GB on a Flip 2,
+     * where none was chosen) stands already chosen, so Next alone keeps it, and the
+     * slider, the typed entry and Auto all work here. Nothing blocks Next: even an
+     * invalid typed entry only falls back to the saved figure. Next confirms the
+     * figure as an explicit choice and, where a download is what comes next, asks
+     * before starting it (memoryNext).
      */
     private void memoryLimitStep() {
         title.setText(words(getText(R.string.guest_memory_title)));
@@ -757,6 +820,7 @@ public final class SetupActivity extends AppCompatActivity {
         LinearLayout card = ui.card(body, null);
         memoryLimit = new GuestMemoryLimitControl(this, 16);
         ui.addGroupItem(card, memoryLimit.view());
+        next.setOnClickListener(v -> memoryNext());
         // A guest can be running when the guide is opened again later; the control's
         // own note says a change then applies at the next start. Checking is not
         // main-thread work, so it is asked aside and the note follows when it answers.
@@ -771,13 +835,221 @@ public final class SetupActivity extends AppCompatActivity {
         }, "memory limit running").start();
     }
 
+    /**
+     * Next on the memory step: the limit as it stands (Auto included) is saved
+     * as an explicit choice, then what comes next depends on the firmware.
+     * Installed, already downloaded, or a download already running: straight
+     * to the firmware step, no dialog. Not enough room: also straight there,
+     * where the step itself says how much is free and how much is needed, and
+     * no dialog is offered for a download that cannot start. Otherwise a
+     * dialog asks before the download starts, with the connection count to
+     * choose in it; on mobile data or metered Wi-Fi the dialog still opens,
+     * showing the connection and why starting is stopped there. Cancelling
+     * it leaves the guide on this step.
+     */
+    private void memoryNext() {
+        if (memoryLimit != null) memoryLimit.confirmCurrent();
+        if (Kernel.hasFirmware(this) || FirmwareDownload.downloaded(this)
+                || DownloadService.running() || !Setup.storageOk(this)) {
+            go(Step.FIRMWARE);
+            return;
+        }
+        confirmDownload();
+    }
+
+    /**
+     * The download asked about before it starts, from the memory step: how much
+     * comes down, the connection and whether it may start (unmetered Wi-Fi
+     * only, downloadConnection), and the parallel
+     * connection count (the same preference Settings and the firmware step
+     * choose, FirmwareConnectionChooser) as radio rows standing at the saved
+     * choice. The chosen count is saved only where the download is started,
+     * before it starts, so the download runs with it; cancelling saves
+     * nothing and stays on the memory step.
+     */
+    private void confirmDownload() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(24), dp(8), dp(24), dp(4));
+        String total = Setup.bytes(FirmwareDownload.total(this));
+        long have = FirmwareDownload.have(this);
+        text(content, have > 0
+                ? getString(R.string.setup_download_confirm_detail_resume,
+                        Setup.bytes(have), total)
+                : getString(R.string.setup_download_confirm_detail, total), 15, WHITE);
+        // The connection as it stands, and whether it may start the download:
+        // kept current while the dialog stands (below), so connecting to
+        // unmetered Wi-Fi with the dialog open enables starting in place.
+        TextView connection = text(content, downloadConnectionText(), 15,
+                canStartDownload() ? GREY : AMBER);
+        connection.setPadding(0, dp(8), 0, 0);
+        TextView connectionsLabel = text(content,
+                getString(R.string.settings_download_connections), 15, WHITE);
+        connectionsLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        connectionsLabel.setPadding(0, dp(16), 0, dp(4));
+        RadioGroup connections = new RadioGroup(this);
+        connections.setOrientation(LinearLayout.VERTICAL);
+        int current = FirmwareConnectionChooser.get(this);
+        int[] choices = FirmwareConnections.CHOICES;
+        int[] ids = new int[choices.length];
+        for (int i = 0; i < choices.length; i++) {
+            MaterialRadioButton choice = new MaterialRadioButton(this);
+            choice.setId(View.generateViewId());
+            ids[i] = choice.getId();
+            choice.setText(FirmwareConnectionChooser.label(this, choices[i]));
+            choice.setTextColor(WHITE);
+            choice.setMinHeight(dp(48));
+            connections.addView(choice);
+            if (choices[i] == current) connections.check(ids[i]);
+        }
+        content.addView(connections);
+        TextView help = text(content,
+                getString(R.string.settings_download_connections_help), 13, GREY);
+        help.setPadding(0, dp(8), 0, 0);
+        Dialogs.Modal dialog = Dialogs.builder(this)
+                .setTitle(R.string.setup_download_confirm_title)
+                .setView(content)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(have > 0 ? R.string.firmware_resume : R.string.firmware_download,
+                        null)
+                .create();
+        // While the dialog stands, the connection line and the start button
+        // follow the connection: on mobile data or metered Wi-Fi the button
+        // stands disabled with the reason above it, and joining unmetered
+        // Wi-Fi enables it without leaving the dialog.
+        Runnable[] poll = new Runnable[1];
+        poll[0] = () -> {
+            if (!dialog.isShowing()) return;
+            boolean can = canStartDownload();
+            connection.setText(downloadConnectionText());
+            connection.setTextColor(can ? GREY : AMBER);
+            Button start = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+            if (start != null) {
+                start.setEnabled(can);
+                start.setAlpha(can ? 1 : 0.4f);
+            }
+            main.postDelayed(poll[0], 500);
+        };
+        dialog.setOnDismissListener(d -> main.removeCallbacks(poll[0]));
+        dialog.setOnShowListener(d -> {
+            // The start button's own listener, so a connection that turned
+            // metered since the last poll keeps the dialog (and its reason)
+            // instead of dismissing into a download that must not start.
+            Button start = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+            if (start != null) start.setOnClickListener(v -> {
+                if (!canStartDownload()) {
+                    main.removeCallbacks(poll[0]);
+                    poll[0].run();
+                    return;
+                }
+                int picked = current;
+                for (int i = 0; i < ids.length; i++)
+                    if (ids[i] == connections.getCheckedRadioButtonId())
+                        picked = choices[i];
+                // Asked again at the start, as the state may have moved while
+                // the dialog stood: where the download can no longer start,
+                // the firmware step says why.
+                if (Kernel.hasFirmware(this) || FirmwareDownload.downloaded(this)
+                        || DownloadService.running() || !Setup.storageOk(this)) {
+                    dialog.dismiss();
+                    go(Step.FIRMWARE);
+                    return;
+                }
+                if (!canStartDownload()) {
+                    main.removeCallbacks(poll[0]);
+                    poll[0].run();
+                    return;
+                }
+                FirmwareConnectionChooser.set(this, picked);
+                if (!startDownload()) {  // turned metered at the last moment
+                    main.removeCallbacks(poll[0]);
+                    poll[0].run();
+                    return;
+                }
+                dialog.dismiss();
+                go(Step.FIRMWARE);
+            });
+            poll[0].run();
+        });
+        dialog.show();
+    }
+
+    /** The connection a download would start over, as the guide judges it. */
+    private enum DownloadConnection { READY, METERED_WIFI, CELLULAR, OTHER, OFFLINE }
+
+    /**
+     * Whether the download may start over the connection as it stands, and if
+     * not, why: unmetered Wi-Fi only. Mobile data never starts it, however the
+     * plan is marked, and neither does metered Wi-Fi — tethering included —
+     * nor any other transport, nor no internet at all. Metered is judged both
+     * ways Android reports it (isActiveNetworkMetered, which follows the
+     * user's own metered marking, and the NOT_METERED capability), so a
+     * tethered network marked either way is stopped. A connection that cannot
+     * be read is treated as offline: where the cost is the user's data, not
+     * knowing is not permission. This gates starting only; a download already
+     * running is DownloadService's, and is not paused by a network change here.
+     */
+    private DownloadConnection downloadConnection() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        Network network = cm == null ? null : cm.getActiveNetwork();
+        NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+        if (caps == null
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+            return DownloadConnection.OFFLINE;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+            return DownloadConnection.CELLULAR;
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+            return DownloadConnection.OTHER;
+        boolean metered = cm.isActiveNetworkMetered()
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        return metered ? DownloadConnection.METERED_WIFI : DownloadConnection.READY;
+    }
+
+    private boolean canStartDownload() {
+        return downloadConnection() == DownloadConnection.READY;
+    }
+
+    /** The connection and whether it may start the download, in one line. */
+    private String downloadConnectionText() {
+        switch (downloadConnection()) {
+            case READY: return getString(R.string.firmware_connection_ready);
+            case METERED_WIFI: return getString(R.string.firmware_connection_metered_wifi);
+            case CELLULAR: return getString(R.string.firmware_connection_cellular);
+            case OTHER: return getString(R.string.firmware_connection_other);
+            default: return getString(R.string.firmware_connection_offline);
+        }
+    }
+
+    /**
+     * Starts (or resumes) the firmware download, from the firmware step's
+     * button and the memory step's dialog alike, under the same connection
+     * judgment: where it may not start, nothing is started and false says so,
+     * for the caller to show the reason. The notification permission is asked
+     * for the same way from both, and the download starts either way.
+     */
+    private boolean startDownload() {
+        if (!canStartDownload()) return false;
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
+        DownloadService.start(this);
+        FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING;
+        // The last install's failure is acted on now: do not show it beside the download.
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
+        main.postDelayed(this::render, 100);
+        return true;
+    }
+
     /** What the firmware step looks like, other than its numbers: rebuilt when this changes. */
     private String firmwareShape() {
         FirmwareDownload.Status s = FirmwareDownload.status;
         return Kernel.hasFirmware(this) + "/" + FirmwareDownload.downloaded(this) + "/" + DownloadService.running()
                 + "/" + (s.phase == FirmwareDownload.Phase.FAILED) + "/" + DownloadService.installing()
                 + "/" + FirmwareInstall.status.phase + "/" + DownloadService.localRunning()
-                + "/" + (FirmwareDownload.have(this) == 0) + "/" + hasStaging();
+                + "/" + (FirmwareDownload.have(this) == 0) + "/" + hasStaging()
+                // The connection too, so joining unmetered Wi-Fi (or leaving
+                // it) redraws the step's connection line and start button.
+                + "/" + downloadConnection();
     }
 
     private boolean hasStaging() {
@@ -858,16 +1130,16 @@ public final class SetupActivity extends AppCompatActivity {
                     FirmwareInstall.status.phase = FirmwareInstall.Phase.RUNNING;
                     main.postDelayed(this::render, 100);
                 });
-                button(body, getString(R.string.firmware_delete), v -> {
-                    if (!DownloadService.running()) FirmwareDownload.delete(this);
-                    render();
-                });
+                button(body, getString(R.string.firmware_delete), v -> confirmDeleteDownload());
             }
             return;
         }
         boolean running = DownloadService.running();
-        if (!running && getSystemService(ConnectivityManager.class).isActiveNetworkMetered())
-            text(body, getString(R.string.firmware_metered, total), 15, AMBER);
+        // The connection and whether it may start the download, the same line
+        // the memory step's dialog shows; the shape carries it, so it follows
+        // a network change while the step stands.
+        if (!running)
+            text(body, downloadConnectionText(), 15, canStartDownload() ? GREY : AMBER);
 
         progress = ui.progress(body, dp(20));
         progressText = text(body, "", 15, WHITE);
@@ -889,19 +1161,38 @@ public final class SetupActivity extends AppCompatActivity {
                     Setup.bytes(Setup.storageNeeded(this))), 15, RED);
             button(body, getString(R.string.retry), v -> render());
         } else {
-            button(body, getString(started ? R.string.firmware_resume : R.string.firmware_download), v -> {
-                if (Build.VERSION.SDK_INT >= 33
-                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-                    requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
-                DownloadService.start(this);
-                FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING;
-                // The last install's failure is acted on now: do not show it beside the download.
-                FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
-                main.postDelayed(this::render, 100);
-            });
+            // The same judgment as the memory step's dialog: on mobile data or
+            // metered Wi-Fi the button stands disabled, with the reason in the
+            // connection line above, until unmetered Wi-Fi is joined.
+            Button download = button(body,
+                    getString(started ? R.string.firmware_resume : R.string.firmware_download),
+                    v -> {
+                        if (!startDownload()) render();  // turned metered: say why
+                    });
+            download.setEnabled(canStartDownload());
+            download.setAlpha(download.isEnabled() ? 1 : 0.4f);
         }
         // Whatever the room: where it is too little, this is what frees it.
         if (started) button(body, getString(R.string.firmware_cancel), v -> cancelDownload());
+    }
+
+    /**
+     * Deletes a finished download instead of installing it, once the user says
+     * so: the whole firmware would have to come down again. Not while anything
+     * runs, and only while it is still the downloaded firmware the dialog named.
+     */
+    private void confirmDeleteDownload() {
+        Dialogs.danger(Dialogs.builder(this)
+                .setTitle(getString(R.string.firmware_delete))
+                .setMessage(getString(R.string.firmware_delete_detail,
+                        Setup.bytes(FirmwareDownload.total(this))))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.firmware_cancel_confirm, (dialog, which) -> {
+                    if (!DownloadService.running() && FirmwareDownload.downloaded(this))
+                        FirmwareDownload.delete(this);
+                    render();
+                })
+                .show());
     }
 
     /**
@@ -955,11 +1246,23 @@ public final class SetupActivity extends AppCompatActivity {
             case CONNECTING: detail = getString(R.string.firmware_connecting); break;
             case DOWNLOADING:
                 if (s.speed > 0) detail = getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
-                        Setup.duration(this, (long) ((FirmwareDownload.total(this) - done) / s.speed)));
+                        Setup.duration(this, s.etaSeconds >= 0 ? s.etaSeconds
+                                : (long) ((FirmwareDownload.total(this) - done) / s.speed)));
+                if (s.connectionLimit > 0)
+                    detail += (detail.isEmpty() ? "" : " · ") + getString(
+                            R.string.firmware_connections_active, s.activeConnections, s.connectionLimit);
+                break;
+            case RECONNECTING:
+                detail = getString(R.string.firmware_reconnecting)
+                        + (s.retryIn > 0 ? " " + getString(R.string.firmware_waiting, s.retryIn) : "");
+                color = AMBER;
                 break;
             case WAITING: detail = getString(R.string.firmware_waiting, s.retryIn); color = AMBER; break;
             case VERIFYING: detail = getString(R.string.firmware_verifying); break;
-            case PAUSED: detail = getString(R.string.firmware_paused); break;
+            case PAUSED:
+                detail = getString(s.meteredPaused ? R.string.firmware_paused_metered : R.string.firmware_paused);
+                if (s.meteredPaused) color = AMBER;
+                break;
             case FAILED:
                 detail = getString(R.string.firmware_error, s.noSpace ? getString(R.string.firmware_no_space) : s.error);
                 color = RED;

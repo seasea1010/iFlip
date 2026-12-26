@@ -3294,6 +3294,9 @@ public final class SettingsActivity extends AppCompatActivity {
                     if (startingSafe || deleting) return;
                     startingSafe = true;
                     final android.content.Context app = getApplicationContext();
+                    // Hold the process through the boot, as MainActivity does;
+                    // a failed safe boot stops it again below.
+                    BackgroundService.start(app);
                     new Thread(() -> {
                         String failure = null;
                         try {
@@ -3302,6 +3305,7 @@ public final class SettingsActivity extends AppCompatActivity {
                         } catch (java.io.IOException | RuntimeException e) {
                             failure = getString(R.string.safe_failed) + " " + e.getMessage();
                         }
+                        if (failure != null) BackgroundService.stop();
                         String error = failure;
                         runOnUiThread(() -> {
                             startingSafe = false;

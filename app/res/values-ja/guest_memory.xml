@@ -3,7 +3,7 @@
     <!-- ゲストメモリのソフト制限（GuestMemoryLimit）。ホーム画面と設定の両方。 -->
     <string name="guest_memory_title">ゲストのメモリ上限</string>
     <string name="guest_memory_auto">自動（制限なし）</string>
-    <string name="guest_memory_detail">ソフト制限です。ゲストに見えるメモリをこの量に絞るので、Android に止められるまで膨らむ前に早めに間引きます。強制的な上限ではありません。次回起動から反映され、実行中のゲストは変わりません。「自動」では制限しません。セーフモードでは、ここでの設定にかかわらず上限なしで起動します。</string>
+    <string name="guest_memory_detail">ソフト制限です。ゲストに見えるメモリをこの量に絞るので、Android に止められるまで膨らむ前に早めに間引きます。強制的な上限ではありません。次回起動から反映され、実行中のゲストは変わりません。「自動」では制限しません。セーフモードでは、ここでの設定にかかわらず上限なしで起動します。この上限は全デバイス共通で、デバイスごとに別々に設定することはできません。</string>
     <string name="guest_memory_input_label">上限</string>
     <string name="guest_memory_unit_gb">GB</string>
     <string name="guest_memory_unit_mb">MB</string>
@@ -19,5 +19,5 @@
     <string name="guest_memory_warning_near_host">この端末のメモリ（%1$s）に近い値です。Android 自体にもメモリが要るので、それでも止められることがあります。</string>
     <string name="guest_memory_warning_outside_slider">スライダーの範囲（%1$s〜%2$s）の外です。スライダーは端に寄りますが、入力した値はそのまま保持されます。</string>
     <!-- セットアップガイドのメモリステップ。ファームウェアのダウンロード前。 -->
-    <string name="setup_memory_body">ダウンロードの前に、ゲストが使えるメモリの量を決めてください。この端末におすすめの値が最初から選ばれているので、そのまま「次へ」で大丈夫です。あとからホーム画面や設定でも変えられて、変更は次回起動から反映されます。</string>
+    <string name="setup_memory_body">ゲストが使えるメモリの量を決めてください。現在の設定が選ばれているので、そのまま「次へ」で大丈夫です。あとからホーム画面や設定でも変えられて、変更は次回起動から反映されます。</string>
 </resources>

@@ -842,6 +842,11 @@ uint8_t tweak_daemon(const char* gpath) {
   return 0;
 }
 
+namespace {
+// Defined with the guest memory limit below; init_first logs the limit in force.
+uint64_t host_physical_memory_bytes();
+}  // namespace
+
 void init_first(int32_t pid) {
   // Keep orphaned host children in this guest system, so its first process can reap
   // them and release their tasks even when their original parent has already exited.
@@ -873,6 +878,21 @@ void init_first(int32_t pid) {
   p.start_abstime = commpage::absolute_time();
   g_self = 0;
   g_task_hold = &self().hold;
+  // The guest memory limit in force, once at boot: what was asked for and what the
+  // clamping and page rounding made of it (proc.h: parse_guest_memory_limit), so a
+  // limit that is not what the setting said can be seen in the log without guessing.
+  // Here, not in guest_memory_limit_bytes(), whose cache an exec resets: this runs
+  // in the first process only, before any fork inherits the answer.
+  const char* const requested = getenv("IDROID_GUEST_MEMORY_LIMIT");
+  const uint64_t limit = guest_memory_limit_bytes();
+  const uint64_t host = host_physical_memory_bytes();
+  if (limit)
+    logf("ikernel: guest memory limit: %llu bytes effective (requested %s, host %llu bytes)",
+         static_cast<unsigned long long>(limit), requested ? requested : "unset",
+         static_cast<unsigned long long>(host));
+  else
+    logf("ikernel: guest memory limit: none (requested %s, host %llu bytes)",
+         requested ? requested : "unset", static_cast<unsigned long long>(host));
 }
 
 int32_t self_pid() { return self().pid; }
@@ -2043,14 +2063,22 @@ bool shed_picked(int32_t pid, pid_t host, int tier, long pct, const ShedLevels& 
 // most of a bloated guest's anonymous pages sit in swap, out of resident altogether,
 // which is exactly the growth the cap exists to trim. ikernel's own helper processes
 // are not in the table and not counted.
-// Both files are read for every guest process on each one-second tick, with no
-// caching of the swap part: the tick already walks the table, only guest processes
-// are opened (never all of /proc), and a stale swap figure would misstate the very
-// quantity the cap is shed against. False in *ok when fewer than half the processes
-// in the snapshot could be read in full: some always exit between the snapshot and
-// the read, but past half the sum is not the guest's use, it is unknown, and the
-// caller sheds on the host's figures alone that tick rather than on a fiction.
-uint64_t guest_memory_used_bytes(bool* ok) {
+// Both files are read for every guest process on each one-second tick under a cap,
+// and on a tick that is about to shed without one (for the jetsam log's breakdown
+// and the backoff's judgement), with no caching of the swap part: the tick already
+// walks the table, only guest processes are opened (never all of /proc), and a
+// stale swap figure would misstate the very quantity the cap is shed against.
+// ok is false when fewer than half the processes in the snapshot could be read in
+// full: some always exit between the snapshot and the read, but past half the sum
+// is not the guest's use, it is unknown, and the caller sheds on the host's figures
+// alone that tick rather than on a fiction. The parts are kept apart so the log can
+// say which of them is growing; total() is the figure shedding is decided by.
+struct GuestMemoryUse {
+  uint64_t private_bytes = 0, shared_bytes = 0, swap_bytes = 0;
+  bool ok = false;
+  uint64_t total() const { return private_bytes + shared_bytes + swap_bytes; }
+};
+GuestMemoryUse guest_memory_use() {
   int32_t hosts[kMaxProcs];
   int n = 0;
   {
@@ -2111,8 +2139,12 @@ uint64_t guest_memory_used_bytes(bool* ok) {
     swap_kb += proc_swap_kb;
     ++read_ok;
   }
-  *ok = n > 0 && read_ok * 2 >= n;
-  return (private_pages + shared_max) * static_cast<uint64_t>(page_bytes) + swap_kb * 1024;
+  GuestMemoryUse use;
+  use.private_bytes = private_pages * static_cast<uint64_t>(page_bytes);
+  use.shared_bytes = shared_max * static_cast<uint64_t>(page_bytes);
+  use.swap_bytes = swap_kb * 1024;
+  use.ok = n > 0 && read_ok * 2 >= n;
+  return use;
 }
 
 void shed_under_pressure() {
@@ -2147,9 +2179,10 @@ void shed_under_pressure() {
   // alone, on the host size from sysinfo; only when neither could be read is the
   // old incomplete sample kept and nothing shed.
   const uint64_t limit_bytes = guest_memory_limit_bytes();
-  uint64_t used_bytes = 0;
-  bool used_ok = false;
-  if (limit_bytes) used_bytes = guest_memory_used_bytes(&used_ok);
+  GuestMemoryUse use;
+  if (limit_bytes) use = guest_memory_use();
+  uint64_t used_bytes = use.total();
+  bool used_ok = use.ok;
   const ShedPressure shed =
       shed_pressure(total_kb, avail_kb, limit_bytes, used_bytes, used_ok,
                     static_cast<long>(host_physical_memory_bytes() / 1024));
@@ -2183,7 +2216,33 @@ void shed_under_pressure() {
   const int budget = shed_budget(shed.budget_total_kb, shed.budget_avail_kb, swap_total_kb,
                                  swap_free_kb, early_appex);
   g->pressure.store({shed_published_level(pct, budget), false});
-  if (!budget) return;
+  // The whole guest's backoff (proc.h: ShedBackoff): a batch that did not bring
+  // the use down brakes the next one, severe or not, so shedding cannot walk
+  // through bystanders while the shed processes come straight back.
+  static ShedBackoff backoff;
+  if (!budget) {
+    backoff.pressure_cleared();
+    return;
+  }
+  const bool severe = pct < levels.severe_pct;
+  if (!limit_bytes) {
+    // No cap to shed against, so the use was not measured above; measure it now
+    // that a batch is actually in prospect, for the log and the judgement. A tick
+    // that sheds nothing still opens no /proc files.
+    use = guest_memory_use();
+    used_bytes = use.total();
+    used_ok = use.ok;
+  }
+  int64_t cooldown_ns = 0;
+  if (!backoff.may_shed(now, used_bytes, used_ok, pct, severe, &cooldown_ns)) {
+    if (cooldown_ns)
+      logf("ikernel: jetsam: shedding did not lower guest memory use (%llu bytes, level %ld); "
+           "backing off %lld s (strike %d, reason: %s)",
+           static_cast<unsigned long long>(used_bytes), pct,
+           static_cast<long long>(cooldown_ns / 1000000000LL), backoff.strikes(),
+           shed_reason(shed));
+    return;
+  }
 
   struct Victim {
     int32_t pid;
@@ -2210,7 +2269,6 @@ void shed_under_pressure() {
   // widget extension, PosterBoard the poster on screen): ShedHistory says how soon the same
   // path may go again. Recorded only after a successful kill.
   static ShedHistory history;
-  const bool severe = pct < levels.severe_pct;
   int killed = 0;
   for (int tier = 0; tier <= 2 && killed < budget; ++tier) {
     for (int i = 0; i < n && killed < budget; ++i) {
@@ -2219,16 +2277,37 @@ void shed_under_pressure() {
       if (!shed_picked(victims[i].pid, victims[i].host, tier, pct, levels, now)) continue;
       ++killed;
       history.shed(victims[i].path, now);
-      char cap[96] = "";
-      if (limit_bytes)
-        snprintf(cap, sizeof cap, ", guest using %llu of %llu bytes (cap)",
+      // Why this tick shed (the tighter share, or the excess on-demand extensions
+      // above the on-demand level) and what the guest was using, part by part, so
+      // a log reader can tell host pressure from the cap and swap growth from
+      // resident growth. An unmeasured use is said to be unknown, never summed
+      // from the processes that happened to be readable.
+      char reason[128];
+      if (pct >= levels.ondemand_pct)
+        snprintf(reason, sizeof reason, "excess on-demand extensions (%s)", shed_reason(shed));
+      else
+        snprintf(reason, sizeof reason, "%s", shed_reason(shed));
+      char use_text[192];
+      if (used_ok)
+        snprintf(use_text, sizeof use_text,
+                 "guest using %llu bytes (private %llu, shared %llu, swap %llu)",
                  static_cast<unsigned long long>(used_bytes),
+                 static_cast<unsigned long long>(use.private_bytes),
+                 static_cast<unsigned long long>(use.shared_bytes),
+                 static_cast<unsigned long long>(use.swap_bytes));
+      else
+        snprintf(use_text, sizeof use_text, "guest memory use unknown");
+      char cap[64] = "";
+      if (limit_bytes)
+        snprintf(cap, sizeof cap, " of %llu bytes (limit)",
                  static_cast<unsigned long long>(limit_bytes));
-      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)%s%s",
+      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB), "
+           "reason: %s, %s%s%s",
            victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb,
-           cap, tier == 2 ? ", at work" : "");
+           reason, use_text, cap, tier == 2 ? ", at work" : "");
     }
   }
+  if (killed) backoff.note_batch(now, used_bytes, used_ok, pct, severe);
 }
 
 // Copies a NUL-terminated guest path via trap::copy_in (page-bounded so a string

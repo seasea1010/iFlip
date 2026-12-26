@@ -65,6 +65,9 @@ final class GuestMemoryLimit {
 
     private static final String PREFS = "guest-memory";
     private static final String KEY = "limit-bytes";
+    /** The non-auto figure Auto was last turned on from, so turning it off again
+     *  restores that figure even after the screen (or the process) is recreated. */
+    private static final String KEY_BEFORE_AUTO = "limit-bytes-before-auto";
 
     /** The units direct entry can be typed in. Both binary; see the class comment. */
     enum Unit {
@@ -121,13 +124,35 @@ final class GuestMemoryLimit {
     }
 
     /**
-     * Records a choice: {@link #AUTO} for no limit, else a byte count. Committed,
-     * not applied: this is the setting a user reaches for when the guest is about
-     * to get the app killed, and an apply still in flight when Android does kill
-     * it would lose the very change meant to prevent the next kill.
+     * The figure turning Auto off restores: the last non-auto choice, kept across
+     * recreations, or the default where none was ever recorded. A corrupt value
+     * reads as the default, as in {@link #get}.
      */
-    static void set(Context c, long bytes) {
-        prefs(c).edit().putLong(KEY, Math.max(AUTO, bytes)).commit();
+    static long beforeAuto(Context c) {
+        long stored;
+        try {
+            stored = prefs(c).getLong(KEY_BEFORE_AUTO, DEFAULT_BYTES);
+        } catch (ClassCastException e) {
+            return DEFAULT_BYTES;
+        }
+        return stored <= AUTO ? DEFAULT_BYTES : Math.min(stored, MAX_INPUT_BYTES);
+    }
+
+    /**
+     * Records a choice: {@link #AUTO} for no limit, else a byte count, together
+     * with the figure turning Auto off would restore ({@code restoreBytes}: the
+     * choice itself where it is not auto, else the figure Auto was turned on
+     * from). Committed, not applied: this is the setting a user reaches for when
+     * the guest is about to get the app killed, and an apply still in flight when
+     * Android does kill it would lose the very change meant to prevent the next
+     * kill. Returns whether the commit landed, so the control can put its
+     * display back to the stored figure where it did not.
+     */
+    static boolean set(Context c, long bytes, long restoreBytes) {
+        SharedPreferences.Editor editor = prefs(c).edit()
+                .putLong(KEY, Math.max(AUTO, bytes));
+        if (restoreBytes > AUTO) editor.putLong(KEY_BEFORE_AUTO, restoreBytes);
+        return editor.commit();
     }
 
     /**

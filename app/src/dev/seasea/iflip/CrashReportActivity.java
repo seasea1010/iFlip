@@ -20,7 +20,8 @@ import com.google.android.material.button.MaterialButton;
 
 /**
  * The last crash in full, from HomeActivity's card: ExitReport's record of the
- * guest's abnormal end, and the guest app crashes AppCrashes finds in the log.
+ * guest's abnormal end, JavaCrash's record of this app's own last uncaught
+ * exception, and the guest app crashes AppCrashes finds in the log.
  * Shown on this device only — nothing is sent anywhere; the copy button puts the
  * text on the clipboard for the user to paste where they choose, and closing with
  * delete removes the stored record so the card goes away.
@@ -31,6 +32,7 @@ public final class CrashReportActivity extends AppCompatActivity {
     private MaterialButton closeButton;
     private String report = "";
     private String exitId;
+    private String javaCrash;  // the JavaCrash text shown, deleted with the record
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -117,13 +119,14 @@ public final class CrashReportActivity extends AppCompatActivity {
         return scroll;
     }
 
-    /** Deletes the stored record, if it is still the one shown. */
+    /** Deletes the stored records, each only if it is still the one shown. */
     private void clearRecord() {
         synchronized (ExitReport.class) {
             SharedPreferences exit = getSharedPreferences("guest-exit", MODE_PRIVATE);
             if (exitId != null && exitId.equals(exit.getString("latest", null)))
                 exit.edit().clear().apply();
         }
+        JavaCrash.clearIfUnchanged(this, javaCrash);
     }
 
     private void load() {
@@ -142,17 +145,19 @@ public final class CrashReportActivity extends AppCompatActivity {
 
     /**
      * The full text: the abnormal end as ExitReport recorded it (mirroring its
-     * format, since the record is read here), then the guest app crashes. The
-     * copied text is this same text, whole.
+     * format, since the record is read here), the host app's own last Java
+     * crash whole (JavaCrash), then the guest app crashes. The copied text is
+     * this same text, whole.
      */
     private String read(Context app) {
         StringBuilder text = new StringBuilder();
+        javaCrash = JavaCrash.read(app);
         synchronized (ExitReport.class) {
             SharedPreferences exit = app.getSharedPreferences("guest-exit", MODE_PRIVATE);
             exitId = exit.getString("latest", null);
             if (exitId == null || !ExitReport.storedFailure(exit.getInt("code", 0))) {
                 exitId = null;
-                text.append(getString(R.string.exit_empty));
+                if (javaCrash == null) text.append(getString(R.string.exit_empty));
             } else {
                 int code = exit.getInt("code", 0);
                 String detail = code == 0 ? getString(R.string.exit_launch)
@@ -166,6 +171,10 @@ public final class CrashReportActivity extends AppCompatActivity {
                         .append("\n").append(exit.getString("time", ""))
                         .append("\n").append(detail);
             }
+        }
+        if (javaCrash != null) {
+            if (text.length() > 0) text.append("\n\n");
+            text.append(javaCrash);
         }
         Device device = Device.current(app);
         if (device.ios()) {

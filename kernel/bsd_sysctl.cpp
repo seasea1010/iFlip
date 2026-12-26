@@ -284,10 +284,17 @@ const Entry kEntries[] = {
       swap.page_size = 16384;
       return Value{T::kOpaque, nullptr, 0, &swap, sizeof swap};
     }},
-    // The fixed free-page answer, held under a guest memory cap so it never
-    // promises more free pages than the guest has (see proc::guest_page_free_count).
+    // Free pages scaled by the published memorystatus level (the same percentage
+    // kern.memorystatus_level and vm.memory_pressure answer from) and held under
+    // a guest memory cap, so this never promises a roomy free list while the
+    // level says memory is nearly gone, nor more free pages than are left under
+    // the cap (see proc::guest_page_free_count).
     {"vm.page_free_count", {0},
-     [] { return i32(proc::guest_page_free_count(proc::guest_memory_limit_bytes())); }},
+     [] {
+       return i32(proc::guest_page_free_count(proc::guest_memory_limit_bytes(),
+                                              proc::memorystatus_level(),
+                                              proc::guest_physical_memory_bytes()));
+     }},
     {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
     {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
     {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},

@@ -16,7 +16,7 @@
     <string name="home_status_running">Running</string>
     <string name="home_status_running_detail">%1$s is running. Leaving this screen does not stop it.</string>
     <string name="home_status_crashed">Ended abnormally last time</string>
-    <string name="home_status_crashed_detail">%1$s is installed and not running. The report below says what was recorded.</string>
+    <string name="home_status_crashed_detail">%1$s is installed and not running. Tap the crash report above to see what was recorded.</string>
 
     <string name="home_boot">Start %1$s</string>
     <string name="home_return">Return to %1$s</string>

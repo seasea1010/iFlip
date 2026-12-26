@@ -13,9 +13,10 @@ import java.util.Map;
 /** Keep only the last unexpected exit, independent of the panel Activity lifetime. */
 final class ExitReport {
     private static final String KEY = "latest";
-    private static Process watched; // guarded by Kernel.class
-    private static long started;
-    private static Context owner;
+    // Written under Kernel.class, read by the exit thread: volatile as well.
+    private static volatile Process watched;
+    private static volatile long started;
+    private static volatile Context owner;
 
     static void watch(Context context, Process child) {
         Context app = context.getApplicationContext();
@@ -78,11 +79,15 @@ final class ExitReport {
     }
 
     static synchronized void save(Context c, int code, long seconds, int category) {
-        prefs(c).edit().clear().putString(KEY, java.util.UUID.randomUUID().toString())
+        // commit, not apply: this record is written as the guest (and often
+        // the process with it) ends, and an apply still queued when the
+        // process dies would lose the one report of why.
+        boolean saved = prefs(c).edit().clear().putString(KEY, java.util.UUID.randomUUID().toString())
                 .putString("version", UpdateCheck.currentVersion(c)).putInt("api", Build.VERSION.SDK_INT)
                 .putString("system", Device.current(c).system)
                 .putString("time", java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MINUTES).toString())
-                .putInt("code", code).putLong("seconds", seconds).putInt("category", category).apply();
+                .putInt("code", code).putLong("seconds", seconds).putInt("category", category).commit();
+        if (!saved) android.util.Log.w("iFlip", "could not save the guest exit report");
     }
 
     private static String format(Context c, SharedPreferences p) {

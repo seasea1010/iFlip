@@ -41,16 +41,23 @@ final class Kernel {
     static volatile BootStats stats;
     private static volatile String activeMacPanelSpec;
     private static volatile File lastMacPanelFile;
-    private static Process process;  // the first ikernel process (launchd), if this app process started it
-    private static VideoDecoderLink video;  // owned by this boot, not by an Activity
-    private static boolean shuttingDown;  // terminal for this app process, guarded by Kernel.class
+    // Read off the boot lock by watchers and the panel (ended, isRunning), so volatile.
+    private static volatile Process process;  // the first ikernel process (launchd), if this app process started it
+    private static volatile VideoDecoderLink video;  // owned by this boot, not by an Activity
+    private static volatile boolean shuttingDown;  // terminal for this app process, guarded by Kernel.class
     private static volatile int generation;  // one more for each boot, to tell a watcher its boot is gone
     private static volatile int floatWatchBoot = -1;
     private static volatile int carPlayBluetoothBoot = -1;
     private static final Object bootLock = new Object();  // a boot beginning and a watcher reporting do not cross
     private static final Object exitLock = new Object();  // guards unexpected-exit analysis per boot
-    private static int analyzedBoot;
-    private static int phantomKilledBoot;
+    private static volatile int analyzedBoot;
+    private static volatile int phantomKilledBoot;
+    /**
+     * The panel socket of a guest shutdown() killed whose link still answered
+     * when the wait ran out, or null. A boot must not take that socket for a
+     * system to reconnect to: it is the dying guest's, not a running one's.
+     */
+    private static volatile String lingeringPanel;
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
 
@@ -95,10 +102,18 @@ final class Kernel {
         if (shuttingDown) return false;
         if (process != null && process.isAlive()) return false;
         if (!Setup.needed(c)) return false;
-        if (process == null && hasFirmware(c) && panelAnswers(c)) return false;
+        // A panel still answering for a guest shutdown() killed is not a
+        // reconnect to preserve: it is on its way out.
+        if (process == null && hasFirmware(c) && panelAnswers(c) && !panelLingering(c)) return false;
         synchronized (bootLock) { ++generation; }
         shutdown(c);
         return true;
+    }
+
+    /** Whether this device's panel socket is the one a killed guest still holds. */
+    private static boolean panelLingering(Context c) {
+        String lingering = lingeringPanel;
+        return lingering != null && lingering.equals(PanelLink.socketPath(c).getPath());
     }
 
     static synchronized State safeBoot(Context c) throws IOException {
@@ -118,7 +133,18 @@ final class Kernel {
                         : probe == Gpu.Probe.REFUSED ? R.string.gpu_required : probe.message(Device.PHONE, false)));
         }
         offline(c);
-        return boot(c, true);
+        // offline's switch stopped the foreground service the caller started
+        // before safeBoot; start it again for the boot itself, whose memory
+        // peak is when the low-memory killer looks, and stop it on failure.
+        BackgroundService.start(c);
+        try {
+            State state = boot(c, true);
+            if (state != State.RUNNING) BackgroundService.stop();
+            return state;
+        } catch (RuntimeException e) {
+            BackgroundService.stop();
+            throw e;
+        }
     }
 
     private static State boot(Context c, boolean safe) {
@@ -132,8 +158,20 @@ final class Kernel {
         NetworkLink.start(c, home(c));
         AndroidFolder.start(c, Device.current(c));
         // A surviving guest child can still answer the panel after launchd was killed.
-        // Only trust the socket when we have no launchd handle (an earlier app process).
-        if (process == null && panelAnswers(c)) {
+        // Only trust the socket when we have no launchd handle (an earlier app process),
+        // and never when it is a guest shutdown() just killed: wait for that panel to
+        // go, and if it still answers, fall through to a fresh boot, whose stopForBoot
+        // ends what is left, rather than reconnecting to a dying system.
+        boolean reattach = process == null && panelAnswers(c);
+        if (panelLingering(c)) {
+            awaitPanelGone(c);
+            if (panelAnswers(c)) reattach = false;
+            else {
+                lingeringPanel = null;
+                reattach = false;
+            }
+        }
+        if (reattach) {
             Device current = Device.current(c);
             if (current == Device.MAC) activeMacPanelSpec = savedMacPanelSpec(c);
             if ((current == Device.PHONE || current == Device.MAC) && video == null)
@@ -142,16 +180,17 @@ final class Kernel {
             // starts again only in a process that boots or reattaches, so restore it here
             // with the alarm choice that guest booted with.
             if (WatchActivity.companion) resumeClockRelay(c, new File(home(c), CLOCK_BOOT));
-            // No Process handle here, so only this watcher sees the guest end: it stops
-            // the Wi-Fi bridge's link and a restored clock relay with it.
-            if (current.wifiBridge() || WatchActivity.companion) {
-                final int reattachBoot;
-                synchronized (bootLock) {
-                    reattachBoot = ++generation;
-                }
-                if (current.wifiBridge()) WifiLink.start(c);
-                watchReattached(c.getApplicationContext(), new File(home(c), "ikernel.reboot"), reattachBoot);
+            // No Process handle here, so only this watcher sees the guest end, on
+            // every device: it stops the foreground service and the Wi-Fi
+            // bridge's link and a restored clock relay with it. (It used to run
+            // only for Wi-Fi-bridge and companion guests, so a reattached TV,
+            // HomeView or Watch guest ended with the service still holding.)
+            final int reattachBoot;
+            synchronized (bootLock) {
+                reattachBoot = ++generation;
             }
+            if (current.wifiBridge()) WifiLink.start(c);
+            watchReattached(c.getApplicationContext(), new File(home(c), "ikernel.reboot"), reattachBoot);
             return State.RUNNING;
         }
         WifiLink.stop();
@@ -426,6 +465,7 @@ final class Kernel {
             if (repair && !panelPrefs.edit().remove(repairKey).commit())
                 Log.w(TAG, "Cannot clear icon rebuild request");
             ExitReport.watch(c, process);
+            if (panelLingering(c)) lingeringPanel = null;  // this boot owns the panel now
             activeMacPanelSpec = macPanelSpec;
             saveMacPanelSpec(c, macPanelSpec);
             Log.i(TAG, "booted: " + ikernel);
@@ -642,6 +682,8 @@ final class Kernel {
         // The processes are ending, not ended: the new device's system starts once the old
         // one's panel link is gone (its own socket), not beside the old one's last moments.
         awaitPanelGone(c);
+        if (panelAnswers(c)) lingeringPanel = PanelLink.socketPath(c).getPath();
+        else if (panelLingering(c)) lingeringPanel = null;
         Device.select(c, d);
     }
 
@@ -970,16 +1012,21 @@ final class Kernel {
             if (end != End.UNKNOWN || child == null) ++generation;
         }
         if (end == End.UNKNOWN) {
-            if (child != null) closeVideo();  // leave unexpected exits to the boot watcher
+            if (child != null) closeVideo();  // the boot watcher still shows the failure
             else NativeStopwatch.stop();  // a reattached guest has no boot watcher
+            // Always, whichever way the guest went: nothing is left for the
+            // foreground service to hold, and where no panel is on screen
+            // (a safe boot never opened, a reattached guest) no boot watcher
+            // would ever stop it. Stale ends returned above, so a newer
+            // boot's service is never stopped here.
             BackgroundService.dropAudio();
+            BackgroundService.stop();
             WifiLink.stop();
             return child != null ? status : -1;
         }
         boolean restart = end == End.RESTART;
         Log.i(TAG, "iOS ended itself: " + (restart ? "restart" : "shut down"));
-        shutdown(app);
-        if (restart) awaitPanelGone(app);  // both boots below look for a running system first
+        shutdown(app);  // waits for the panel to go: both boots below look for a running system first
         EndListener listener = onEnd;
         if (listener != null) listener.onEnd(restart);
         else if (restart) boot(app);
@@ -1053,8 +1100,18 @@ final class Kernel {
         t.start();
     }
 
-    /** Powers the phone off: ends every guest process. */
+    /**
+     * Powers the phone off: ends every guest process. The generation moves on
+     * first, before anything is killed, so the end watchers take this for the
+     * intended stop it is and not an abnormal end (a failure on the panel, a
+     * phantom-kill inspection, the service stopped a second time). Then it
+     * waits for the panel link to go away, under the same lock boot takes, so
+     * a restart asked for at once cannot reconnect to the dying guest; where
+     * the link outlasts the wait, lingeringPanel keeps the next boot from
+     * trusting it. Not on the main thread: the wait can take PANEL_GONE_MS.
+     */
     static synchronized void shutdown(Context c) {
+        synchronized (bootLock) { ++generation; }
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();
@@ -1065,13 +1122,14 @@ final class Kernel {
         activeMacPanelSpec = null;
         File f = lastMacPanelFile;
         if (f != null) f.delete();
+        lingeringPanel = PanelLink.socketPath(c).getPath();
+        awaitPanelGone(c);
+        if (!panelAnswers(c) && panelLingering(c)) lingeringPanel = null;
     }
 
-    /** Powers the current device off and waits for its panel link to go away so the next boot starts fresh. */
+    /** Powers the current device off; shutdown waits for its panel link to go away. */
     static synchronized void restart(Context c) {
-        synchronized (bootLock) { ++generation; }  // a watcher's end belongs to this boot, not a failure
         shutdown(c);
-        awaitPanelGone(c);
     }
 
     /**

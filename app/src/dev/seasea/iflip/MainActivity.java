@@ -1583,7 +1583,38 @@ public class MainActivity extends Activity {
         }, "boot").start();
     }
 
+    /**
+     * The boot thread's whole job, guarded: an exception anywhere in it (the
+     * gate, Kernel.boot, the links starting) is a failed boot shown on the
+     * panel with the foreground service stopped and the half-started links
+     * retired, never an uncaught exception that ends the process silently
+     * with the boot screen still up. A newer visit owns the panel and the
+     * service by then, so a stale failure cleans up nothing of theirs.
+     */
     private void bootWork(android.content.Context app, PanelLink startLink,
+            AudioLink startSound, int generation) {
+        try {
+            bootWorkInner(app, startLink, startSound, generation);
+        } catch (Throwable e) {
+            android.util.Log.e("iFlip", "boot failed unexpectedly", e);
+            runOnUiThread(() -> {
+                // Only a newer visit (a fresh link or generation) owns the
+                // service now; a finishing activity still leaves it to stop.
+                if (link != startLink || generation != startGeneration) return;
+                BackgroundService.stop();
+                WifiLink.stop();
+                try {
+                    startSound.stop();
+                } catch (Throwable ignored) { }
+                try {
+                    startLink.stop();
+                } catch (Throwable ignored) { }
+                showBootFailure(startLink, generation, Kernel.State.FAILED, false);
+            });
+        }
+    }
+
+    private void bootWorkInner(android.content.Context app, PanelLink startLink,
             AudioLink startSound, int generation) {
         // The gate: this panel boots only where a start was asked for (EXTRA_BOOT)
         // or a guest is already running to reconnect to. Otherwise this visit was

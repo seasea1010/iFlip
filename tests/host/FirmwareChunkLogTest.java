@@ -24,6 +24,7 @@ public final class FirmwareChunkLogTest {
             resume(list, "8+", "4+20\n", "4+20\n");
             resume(list, "1\n3+5\n", "3\n", "1\n3+5\n3\n");
             resume(list, "", "1\n", "1\n");
+            resume(list, "#chunk 8388608\n0", "1\n", "#chunk 8388608\n1\n");
         } finally {
             Files.delete(list.toPath());
         }

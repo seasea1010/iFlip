@@ -17,6 +17,13 @@ final class FirmwareConnectionChooser {
                 .getInt(FirmwareConnections.KEY, FirmwareConnections.DEFAULT));
     }
 
+    /** Records a choice, for the chooser below and the guide's download dialog alike. */
+    static void set(Context c, int count) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                .putInt(FirmwareConnections.KEY, FirmwareConnections.sanitize(count))
+                .commit();
+    }
+
     static String label(Context c, int count) {
         count = FirmwareConnections.sanitize(count);
         return count == 1 ? c.getString(R.string.settings_download_connections_one)
@@ -33,8 +40,7 @@ final class FirmwareConnectionChooser {
             if (choices[i] == current) checked = i;
         }
         ui.choose(a.getString(R.string.settings_download_connections), labels, checked, which -> {
-            a.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
-                    .putInt(FirmwareConnections.KEY, choices[which]).apply();
+            set(a, choices[which]);
             changed.run();
         });
     }

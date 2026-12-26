@@ -33,9 +33,13 @@ import com.google.android.material.textfield.TextInputLayout;
  * preview until it is confirmed (Done, or leaving the field): half-typed figures
  * ("2" on the way to "2.5", or "307" on the way to "3072") are never written, so
  * they can never become the limit a boot uses. Leaving the field with an invalid
- * entry restores the saved figure in its place. The slider and the auto switch
- * are single gestures and write at once. What the limit does, when it applies,
- * and what ikernel will
+ * entry restores the saved figure in its place. The auto switch is a single
+ * gesture and writes at once; the slider previews while it is dragged (the
+ * value, the entry field and the warning follow it) and writes only when it is
+ * let go, so no intermediate figure is ever the saved limit. The figure Auto
+ * was turned on from is kept in the preference too, so turning it off restores
+ * that figure after a recreation, not the default. What the limit does, when
+ * it applies, and what ikernel will
  * clamp an extreme entry to are said on the control itself, not left to a help page.
  */
 final class GuestMemoryLimitControl {
@@ -56,6 +60,7 @@ final class GuestMemoryLimitControl {
     private long currentBytes;   // the limit in force, AUTO included
     private long sliderBytes;    // what the slider stands at, kept while auto is on
     private long pendingBytes = -1;  // a valid typed entry not yet confirmed; -1: none
+    private boolean dragging;        // the slider is held: its changes are a preview
     private boolean guestRunning;
     private boolean updating;    // a programmatic refresh, not the user's hand
 
@@ -108,8 +113,29 @@ final class GuestMemoryLimitControl {
                 GuestMemoryLimit.sliderBytes(v)));
         slider.addOnChangeListener((s, v, fromUser) -> {
             if (!fromUser || updating) return;
-            sliderBytes = GuestMemoryLimit.sliderBytes(v);
-            apply(sliderBytes);
+            long bytes = GuestMemoryLimit.sliderBytes(v);
+            if (!dragging) {
+                // No touch tracking: a keyboard or accessibility step, which is
+                // already a finished gesture, so it writes as one.
+                apply(bytes);
+                return;
+            }
+            // Held: preview only. The value, the entry field and the warning
+            // follow the thumb, but nothing is written until it is let go.
+            pendingBytes = bytes;
+            showInput(bytes);
+            showState();
+        });
+        slider.addOnSliderTouchListener(new Slider.OnSliderTouchListener() {
+            @Override public void onStartTrackingTouch(Slider s) {
+                dragging = true;
+            }
+
+            @Override public void onStopTrackingTouch(Slider s) {
+                dragging = false;
+                apply(pendingBytes >= 0 ? pendingBytes
+                        : GuestMemoryLimit.sliderBytes(s.getValue()));
+            }
         });
         root.addView(slider, rowParams(4));
 
@@ -131,6 +157,7 @@ final class GuestMemoryLimitControl {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         unitToggle = new MaterialButtonToggleGroup(activity);
         unitToggle.setSingleSelection(true);
+        unitToggle.setSelectionRequired(true);  // a unit is always chosen
         GuestMemoryLimit.Unit[] units = GuestMemoryLimit.Unit.values();
         for (int i = 0; i < units.length; i++) {
             MaterialButton choice = new MaterialButton(activity, null,
@@ -222,7 +249,10 @@ final class GuestMemoryLimitControl {
     void refresh(boolean running) {
         guestRunning = running;
         currentBytes = GuestMemoryLimit.get(activity);
-        if (currentBytes != GuestMemoryLimit.AUTO) sliderBytes = currentBytes;
+        // Under auto the slider stands at the figure turning it off restores,
+        // which is kept in the preference so a recreation restores it too.
+        sliderBytes = currentBytes != GuestMemoryLimit.AUTO ? currentBytes
+                : GuestMemoryLimit.beforeAuto(activity);
         if (!input.hasFocus()) pendingBytes = -1;  // a preview belongs to the typing
         updating = true;
         autoSwitch.setChecked(currentBytes == GuestMemoryLimit.AUTO);
@@ -245,6 +275,22 @@ final class GuestMemoryLimitControl {
     }
 
     /**
+     * Confirms the limit as it stands as an explicit choice, Auto included, for
+     * a host screen moving on from it (the setup guide's Next): a typed entry is
+     * confirmed first, and where nothing was touched the figure already shown —
+     * the default included — is written as the user's own choice, so it stands
+     * even where the default would later differ.
+     */
+    void confirmCurrent() {
+        if (pendingBytes >= 0 && currentBytes != GuestMemoryLimit.AUTO) {
+            apply(pendingBytes);
+        } else {
+            pendingBytes = -1;
+            apply(currentBytes);
+        }
+    }
+
+    /**
      * Confirms a typed entry: a valid preview is written; anything else (an
      * invalid entry, or no entry at all) puts the saved figure back in the field,
      * so what the field shows is always a limit that is actually in force. Under
@@ -261,12 +307,23 @@ final class GuestMemoryLimitControl {
         }
     }
 
-    /** Writes a choice and brings every part of the control in line with it. */
+    /**
+     * Writes a choice and brings every part of the control in line with it. The
+     * figure Auto would restore is written with it: the choice itself where it
+     * is not auto, else the figure standing before Auto was turned on. Where
+     * the commit does not land, the display goes back to the stored figure
+     * instead of showing a choice that is not in force.
+     */
     private void apply(long bytes) {
-        GuestMemoryLimit.set(activity, bytes);
+        long restore = bytes != GuestMemoryLimit.AUTO ? bytes : sliderBytes;
+        if (!GuestMemoryLimit.set(activity, bytes, restore)) {
+            pendingBytes = -1;
+            refresh(guestRunning);
+            return;
+        }
         currentBytes = bytes;
         pendingBytes = -1;
-        if (bytes != GuestMemoryLimit.AUTO) sliderBytes = bytes;
+        sliderBytes = restore;
         updating = true;
         autoSwitch.setChecked(bytes == GuestMemoryLimit.AUTO);
         slider.setValue(GuestMemoryLimit.sliderValue(sliderBytes));
@@ -298,8 +355,8 @@ final class GuestMemoryLimitControl {
         inputLayout.setAlpha(alpha);
         unitToggle.setAlpha(alpha);
 
-        // The value and its warning preview an unconfirmed entry; everything else
-        // (enabled, auto) still describes the saved limit.
+        // The value and its warning preview an unconfirmed entry or a held
+        // slider; everything else (enabled, auto) still describes the saved limit.
         long shownBytes = pendingBytes >= 0 ? pendingBytes : currentBytes;
         value.setText(GuestMemoryLimit.label(activity, shownBytes));
         String warn = GuestMemoryLimit.warning(activity, shownBytes);

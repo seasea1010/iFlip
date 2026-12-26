@@ -3,7 +3,7 @@
     <!-- The guest memory soft limit (GuestMemoryLimit), on the home screen and in Settings. -->
     <string name="guest_memory_title">Guest memory limit</string>
     <string name="guest_memory_auto">Auto (no limit)</string>
-    <string name="guest_memory_detail">A soft limit: the guest is told it has this much memory, so it trims earlier instead of growing until Android stops the app. It is not a hard cap. Applies at the next start; a guest already running is unchanged. Auto sets no limit. Safe mode starts without the limit, whatever is set here.</string>
+    <string name="guest_memory_detail">A soft limit: the guest is told it has this much memory, so it trims earlier instead of growing until Android stops the app. It is not a hard cap. Applies at the next start; a guest already running is unchanged. Auto sets no limit. Safe mode starts without the limit, whatever is set here. The same limit applies to every device; it cannot be set per device.</string>
     <string name="guest_memory_input_label">Limit</string>
     <string name="guest_memory_unit_gb">GB</string>
     <string name="guest_memory_unit_mb">MB</string>
@@ -19,5 +19,5 @@
     <string name="guest_memory_warning_near_host">Close to this device\'s memory (%1$s): Android itself needs memory too, so it may still stop the app.</string>
     <string name="guest_memory_warning_outside_slider">Outside the slider\'s range (%1$s to %2$s): the slider sits at its end, and the entered value is kept.</string>
     <!-- The setup guide's memory step, before the firmware download. -->
-    <string name="setup_memory_body">Decide how much memory the guest may use, before the download. The recommended value for this device is already chosen, so Next alone keeps it. You can change it later on the home screen or in Settings, and a change applies at the next start.</string>
+    <string name="setup_memory_body">Decide how much memory the guest may use. The current setting is already chosen, so Next alone keeps it. You can change it later on the home screen or in Settings, and a change applies at the next start.</string>
 </resources>

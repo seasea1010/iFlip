@@ -372,6 +372,21 @@ jobs:
           (cd out && sha256sum "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
 
+      # Signed with the project's key: prove it, so a keystore secret holding
+      # some other key (which would not install over the last build) fails here
+      # instead of reaching a release or the beta. A run-made key (forks) has no
+      # name to check and is skipped.
+      - name: Signing certificate
+        if: steps.key.outputs.signed == 'true'
+        run: |
+          set -o pipefail
+          APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs build/apk/iflip.apk |
+            tee build/apksigner.txt
+          grep -E 'certificate DN:.*CN=seasea1019(,|$)' build/apksigner.txt ||
+            { echo "::error::APK is not signed with the project's key (no CN=seasea1019 certificate)"; exit 1; }
+
       - name: Android HID tests
         run: |
           CP="build/apk/classes:$ANDROID_HOME/platforms/android-36/android.jar"

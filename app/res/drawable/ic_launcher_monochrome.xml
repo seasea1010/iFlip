@@ -1,27 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- iFlip's own mark in one colour: two panels opening around a hinge, seen from the side. -->
+<!-- iFlip's own mark in one colour: two panels opening around a hinge, seen
+     from the side. Scaled to 0.88 about the centre like the foreground, so the
+     panel tips stay inside the circular mask's safe zone (radius 33 of 108).
+     The hinge disc is left out and the panels start a little past it: in one
+     colour a filled disc would merge the panels into one blob, and the notch
+     it leaves is what makes the fold read. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group
-        android:pivotX="38"
+        android:pivotX="54"
         android:pivotY="54"
-        android:rotation="-32">
-        <path
-            android:fillColor="#000000"
-            android:pathData="M38,44.5h42a6,6 0 0 1 6,6v7a6,6 0 0 1 -6,6H38z" />
+        android:scaleX="0.88"
+        android:scaleY="0.88">
+        <group
+            android:pivotX="38"
+            android:pivotY="54"
+            android:rotation="-32">
+            <path
+                android:fillColor="#000000"
+                android:pathData="M41,44.5h39a6,6 0 0 1 6,6v7a6,6 0 0 1 -6,6H41z" />
+        </group>
+        <group
+            android:pivotX="38"
+            android:pivotY="54"
+            android:rotation="32">
+            <path
+                android:fillColor="#000000"
+                android:pathData="M41,44.5h39a6,6 0 0 1 6,6v7a6,6 0 0 1 -6,6H41z" />
+        </group>
     </group>
-    <group
-        android:pivotX="38"
-        android:pivotY="54"
-        android:rotation="32">
-        <path
-            android:fillColor="#000000"
-            android:pathData="M38,44.5h42a6,6 0 0 1 6,6v7a6,6 0 0 1 -6,6H38z" />
-    </group>
-    <path
-        android:fillColor="#000000"
-        android:pathData="M30.5,54a7.5,7.5 0 1,0 15,0a7.5,7.5 0 1,0 -15,0z" />
 </vector>

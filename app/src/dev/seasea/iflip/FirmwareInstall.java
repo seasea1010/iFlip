@@ -132,23 +132,51 @@ final class FirmwareInstall {
             if (stopped) process.destroyForcibly();
             if (fd != null && !stopped) sendFirmwareFd(socketPath, fd);
             long base = 0;
+            long totalWeights = 0;
+            for (long weight : WEIGHTS) totalWeights += weight;
             boolean finished = false;
             try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 for (String line; (line = r.readLine()) != null; ) {
-                    String[] w = line.split(" ", 3);
+                    // fwprep's output is a progress report, not a contract to
+                    // die on: a line that does not parse is skipped, never a
+                    // failed install, and progress is clamped to the whole.
+                    String[] w = line.trim().split("\\s+", 3);
                     if (w[0].equals("step") && w.length > 1) {
-                        if (status.step >= 0) base += WEIGHTS[status.step];
-                        status.step = indexOf(w[1]);
-                        if (w[1].equals("done")) finished = true;
-                        status.done = base;
+                        if (w[1].equals("done")) {
+                            finished = true;
+                            if (status.step >= 0) base = weightsBefore(WEIGHTS, status.step + 1);
+                            status.step = -1;
+                            status.done = clampDone(status.done, base, totalWeights);
+                        } else {
+                            int step = indexOf(w[1]);
+                            // Unknown, repeated or out-of-order steps say
+                            // nothing trustworthy about progress: skip them
+                            // rather than counting a step's weight twice.
+                            if (step < 0 || step <= status.step) continue;
+                            base = weightsBefore(WEIGHTS, step);
+                            status.step = step;
+                            status.done = clampDone(status.done, base, totalWeights);
+                        }
                     } else if (w[0].equals("progress") && w.length > 2 && status.step >= 0) {
-                        long a = Long.parseLong(w[1]), t = Long.parseLong(w[2].split(" ")[0]);
+                        long a, t;
+                        try {
+                            a = Long.parseLong(w[1]);
+                            t = Long.parseLong(w[2].split("\\s+")[0]);
+                        } catch (NumberFormatException bad) {
+                            continue;  // one unreadable line, not a failed install
+                        }
                         long weight = WEIGHTS[status.step];
                         // Unpacking reports bytes written (and files); the others "n of t".
-                        long part = status.step <= 1 ? Math.min(a, weight) : (t > 0 ? (long) (weight * ((double) a / t)) : 0);
-                        status.done = base + part;
+                        long part;
+                        if (status.step <= 1) part = Math.max(0, Math.min(a, weight));
+                        else if (t > 0) {
+                            double ratio = Math.max(0, Math.min(1, (double) a / t));
+                            part = Math.max(0, Math.min(weight, (long) (weight * ratio)));
+                        } else part = 0;
+                        status.done = clampDone(status.done, base + part, totalWeights);
                     } else if (w[0].equals("error")) {
-                        lastError = line.substring(6);
+                        lastError = line.length() > 6 ? line.substring(6).trim() : "";
+                        if (lastError.isEmpty()) lastError = null;
                     }
                 }
             }
@@ -228,6 +256,18 @@ final class FirmwareInstall {
             }
         }
         throw new IOException("Firmware descriptor handoff failed", last);
+    }
+
+    /** The combined weight of the steps before `step`: where its progress starts. */
+    private static long weightsBefore(long[] weights, int step) {
+        long sum = 0;
+        for (int i = 0; i < step && i < weights.length; i++) sum += weights[i];
+        return sum;
+    }
+
+    /** Progress never goes backwards and never past the whole. */
+    private static long clampDone(long current, long candidate, long total) {
+        return Math.min(total, Math.max(current, Math.max(0, candidate)));
     }
 
     private static int indexOf(String step) {

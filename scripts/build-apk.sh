@@ -7,7 +7,9 @@
 # other programs ride as native libraries: the one place in a package an app may
 # execute a file from. Debuggable, so that run-as can put the firmware into its
 # data directory. A missing part only warns here ("build-apk.sh: no ..."); the
-# release workflow treats that warning as an error.
+# release workflow treats that warning as an error. An empty part is a missing
+# part: the checks below are for a non-empty file, so a truncated or placeholder
+# binary warns (and fails the workflow) instead of being packed as it is.
 set -e
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
@@ -28,7 +30,7 @@ O=build/iflip-stage
 rm -rf "$O" && mkdir -p "$O/jniLibs/arm64-v8a" "$O/assets" build/apk
 LIB="$O/jniLibs/arm64-v8a"
 
-if [ -f build/android/ikernel ]; then
+if [ -s build/android/ikernel ]; then
   cp build/android/ikernel "$LIB/libikernel.so"
 else
   echo "build-apk.sh: no build/android/ikernel: the app cannot boot iOS"
@@ -51,7 +53,9 @@ fi
 # host, its library and the library's compile helper, programs named as libraries like
 # ikernel, without their debug information; and iOS's side, the Metal bundle, as assets
 # the app puts into the root (Gpu.java).
-if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.bundle ] || [ -d build/gpu/bundle-mac/reims-graphics.bundle ]; }; then
+if [ -s build/gpu/host/bin/gpu-host ] && [ -s build/gpu/host/lib/libreims_vgpu.so ] && \
+   [ -s build/gpu/host/bin/reims-vgpu-compile ] && \
+   { [ -d build/gpu/bundle/reims-graphics.bundle ] || [ -d build/gpu/bundle-mac/reims-graphics.bundle ]; }; then
   STRIP="$(dirname "$CC")/llvm-strip"
   "$STRIP" -o "$LIB/libgpuhost.so" build/gpu/host/bin/gpu-host
   "$STRIP" -o "$LIB/libreims_vgpu.so" build/gpu/host/lib/libreims_vgpu.so
@@ -68,7 +72,7 @@ if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.
     mkdir -p "$O/assets/gpu-mac"
     cp -R build/gpu/bundle-mac/reims-graphics.bundle "$O/assets/gpu-mac/"
   fi
-  if [ -f build/gpu/driver/libidroid_vulkan.so ]; then
+  if [ -s build/gpu/driver/libidroid_vulkan.so ]; then
     cp build/gpu/driver/*.so "$LIB/"
   else
     echo "build-apk.sh: no build/gpu/driver: no Vulkan adapter or bundled Mesa driver"
@@ -79,6 +83,7 @@ fi
 # The firmware's preparation on the device (tools/fwprep, Go with cgo for LZFSE).
 if command -v go >/dev/null; then
   scripts/build-fwprep.sh android
+  [ -s build/android/fwprep ] || { echo "build-apk.sh: no build/android/fwprep: the app cannot prepare a downloaded firmware" >&2; exit 1; }
   cp build/android/fwprep "$LIB/libfwprep.so"
   MODS="$(go env GOMODCACHE)"
   {
@@ -101,18 +106,24 @@ else
   echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
   : > "$O/assets/NOTICES.txt"
 fi
-if [ -f "$LIB/libreims_vgpu.so" ]; then
+if [ -s "$LIB/libreims_vgpu.so" ]; then
   if [ ! -s build/gpu/host/LICENSES.txt ]; then
     echo "build-apk.sh: missing build/gpu/host/LICENSES.txt (rebuild with scripts/build-gpu.sh lib host)" >&2
     exit 1
   fi
   cat build/gpu/host/LICENSES.txt >> "$O/assets/NOTICES.txt"
 fi
-if [ -f "$LIB/libidroid_vulkan.so" ]; then
+if [ -s "$LIB/libidroid_vulkan.so" ]; then
+  if [ ! -s build/gpu/driver/LICENSES.txt ]; then
+    echo "build-apk.sh: missing build/gpu/driver/LICENSES.txt (rebuild with scripts/build-gpu.sh driver)" >&2
+    exit 1
+  fi
   cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
 fi
-if [ -f app/libs/LICENSES.txt ]; then
+if [ -s app/libs/LICENSES.txt ]; then
   cat app/libs/LICENSES.txt >> "$O/assets/NOTICES.txt"
+else
+  echo "build-apk.sh: no app/libs/LICENSES.txt: the bundled jars' licenses are missing from the notices"
 fi
 # Material Components and AndroidX licenses (Apache-2.0), for the settings' license page.
 {
@@ -121,32 +132,32 @@ fi
   echo
 } >> "$O/assets/NOTICES.txt"
 
-if [ -f build/camera/ISP.mediacapture ]; then
+if [ -s build/camera/ISP.mediacapture ]; then
   mkdir -p "$O/assets/camera"
   cp build/camera/ISP.mediacapture "$O/assets/camera/"
 else
   echo "build-apk.sh: no build/camera/ISP.mediacapture: guest camera unavailable"
 fi
-if [ -f build/guest-airplay/H264H7.videoencoder ]; then
+if [ -s build/guest-airplay/H264H7.videoencoder ]; then
   mkdir -p "$O/assets/airplay"
   cp build/guest-airplay/H264H7.videoencoder "$O/assets/airplay/"
 else
   echo "build-apk.sh: no build/guest-airplay: iOS cannot mirror its screen to an AirPlay receiver"
 fi
-if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
+if [ -s build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
   mkdir -p "$O/assets/audio"
   cp -R build/guest-audio/iDroidAudio.driver "$O/assets/audio/"
 else
   echo "build-apk.sh: no build/guest-audio: iOS will have no sound device"
 fi
-if [ -f build/guest-gamepad/GamepadOutput.plugin/GamepadOutput ] && \
-   [ -f build/guest-gamepad/GamepadOutput.plugin/Info.plist ]; then
+if [ -s build/guest-gamepad/GamepadOutput.plugin/GamepadOutput ] && \
+   [ -s build/guest-gamepad/GamepadOutput.plugin/Info.plist ]; then
   mkdir -p "$O/assets/gamepad"
   cp -R build/guest-gamepad/GamepadOutput.plugin "$O/assets/gamepad/"
 else
   echo "build-apk.sh: no complete gamepad plug-in; run scripts/build-gamepad.sh for controller feedback"
 fi
-if [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
+if [ -s build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
   mkdir -p "$O/assets/audio-mac"
   cp -R build/guest-audio-mac/iDroidAudio.driver "$O/assets/audio-mac/"
 else
@@ -158,13 +169,13 @@ for daemon in build/guest-installer/idroid-installd build/guest-installer/idroid
               build/guest-installer/idroid-map-snapshot.dylib build/guest-installer/idroid-sensors.dylib \
               build/guest-installer/idroid-status-bar.dylib \
               build/guest-dns/idroid-dns build/guest-location/idroid-location; do
-  if [ -f "$daemon" ]; then
+  if [ -s "$daemon" ]; then
     cp "$daemon" "$O/assets/daemons/"
   else
     echo "build-apk.sh: no $daemon"
   fi
 done
-if [ -f build/guest-cellular/idroid-cellular ]; then
+if [ -s build/guest-cellular/idroid-cellular ]; then
   mkdir -p "$O/assets/cellular"
   cp build/guest-cellular/idroid-cellular "$O/assets/cellular/"
 else
@@ -181,19 +192,25 @@ else
   echo "build-apk.sh: no complete stopwatch pair; run scripts/build-installer.sh for companion sync"
 fi
 mkdir -p "$O/assets/daemons-mac"
-if [ -f build/guest-dns/idroid-dns-mac ]; then
+if [ -s build/guest-dns/idroid-dns-mac ]; then
   cp build/guest-dns/idroid-dns-mac "$O/assets/daemons-mac/idroid-dns"
 else
   echo "build-apk.sh: no build/guest-dns/idroid-dns-mac"
 fi
-if [ -f build/guest-installer/idroid-mac-input ]; then
+if [ -s build/guest-installer/idroid-mac-input ]; then
   cp build/guest-installer/idroid-mac-input "$O/assets/daemons-mac/"
 else
   echo "build-apk.sh: no build/guest-installer/idroid-mac-input"
 fi
-if [ -d build/guest-installer/share ]; then
+# The share sheet / Files provider payload (guest/share, built by
+# scripts/build-installer.sh): a directory with nothing in it is as missing as
+# no directory at all, and either warns in the form the workflow gates on.
+if [ -d build/guest-installer/share/Payload ] && \
+   [ -n "$(find build/guest-installer/share/Payload -type f -size +0c -print 2>/dev/null | head -1)" ]; then
   mkdir -p "$O/assets/share"
   cp -R build/guest-installer/share/Payload "$O/assets/share/"
+else
+  echo "build-apk.sh: no build/guest-installer/share/Payload: the iOS share sheet and Files provider are unavailable"
 fi
 cp LICENSE "$O/assets/LICENSE"
 if [ -e .git ] && revision=$(git describe --always --exclude='*' --abbrev=64 --dirty 2>/dev/null); then
@@ -203,12 +220,12 @@ fi
 # One signing key for every build, so a new build installs over the last one.
 mkdir -p build
 KS=build/debug.keystore
-[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
+[ -s "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
   -keysize 2048 -validity 10000 -dname "CN=iFlip debug" >/dev/null 2>&1
 
 ./gradlew --no-daemon :app:assembleDebug
 APK=app/build/outputs/apk/debug/app-debug.apk
-[ -f "$APK" ] || { echo "build-apk.sh: Gradle made no $APK" >&2; exit 1; }
+[ -s "$APK" ] || { echo "build-apk.sh: Gradle made no $APK" >&2; exit 1; }
 cp "$APK" build/apk/iflip.apk
 # The compiled app classes, where the workflow's host tests take them from.
 mkdir -p build/apk/classes
@@ -248,22 +265,32 @@ sort -k2,2 -k3,3 "$RTXT" | awk '
   END { if (type != "") print "}"; print "}" }' \
   > build/apk/gen/dev/seasea/iflip/R.java
 javac -d build/apk/classes build/apk/gen/dev/seasea/iflip/R.java
-if [ ! -f build/apk/classes/dev/seasea/iflip/R.class ]; then
+if [ ! -s build/apk/classes/dev/seasea/iflip/R.class ]; then
   echo "build-apk.sh: no generated R class for the host tests" >&2
   exit 1
 fi
-# The hidden-api stubs are compile-only: none may reach the dex.
+# The hidden-api stubs are compile-only: none may reach the dex. A Windows SDK
+# ships the reader as dexdump.exe; with neither name the check is skipped, but
+# never silently: the warning is in the form the workflow gates on.
 BT_VERSION="$(ls "$SDK/build-tools" 2>/dev/null | sort -V | tail -1)"
 DEXDUMP="$SDK/build-tools/$BT_VERSION/dexdump"
+[ -x "$DEXDUMP" ] || DEXDUMP="$DEXDUMP.exe"
 if [ -x "$DEXDUMP" ]; then
-  mkdir -p build/apk/dexcheck && (cd build/apk/dexcheck && unzip -q -o ../iflip.apk 'classes*.dex')
+  # unzip exits non-zero where no dex matches; the dex_found check below is
+  # what fails the build then, with the reason.
+  mkdir -p build/apk/dexcheck && (cd build/apk/dexcheck && unzip -q -o ../iflip.apk 'classes*.dex') || true
+  dex_found=
   for dex in build/apk/dexcheck/classes*.dex; do
-    [ -f "$dex" ] || continue
+    [ -s "$dex" ] || continue
+    dex_found=1
     if "$DEXDUMP" "$dex" | grep -qE "Class descriptor.*Landroid/(net/wifi/IWifiManager|bluetooth/IBluetoothManager|app/IActivityManager)"; then
       echo "build-apk.sh: compile-only hidden-api stub leaked into ${dex##*/}" >&2
       exit 1
     fi
   done
+  [ -n "$dex_found" ] || { echo "build-apk.sh: no classes*.dex in build/apk/iflip.apk to check for hidden-api stubs" >&2; exit 1; }
+else
+  echo "build-apk.sh: no dexdump in $SDK/build-tools/$BT_VERSION: the hidden-api leak check is skipped"
 fi
 ls -l build/apk/iflip.apk
 echo "build-apk.sh: version $VERSION_NAME ($VERSION_CODE)"

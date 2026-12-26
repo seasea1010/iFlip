@@ -69,7 +69,10 @@ public final class FirmwareResumeTest {
                     throw new AssertionError("published truncated input");
                 } catch (IOException expected) {
                     check(part.length() == valid.length);
-                    check(Arrays.equals(Files.readAllBytes(list.toPath()), new byte[]{'0', '+', '3', '\n'}));
+                    // The list is rewritten on the current chunk grid, with its header.
+                    check(new String(Files.readAllBytes(list.toPath()),
+                            java.nio.charset.StandardCharsets.US_ASCII)
+                            .equals("#chunk 8388608\n0+3\n"));
                 }
             }
             // Invalid block type, truncated input, short and long output, wrong CRC.

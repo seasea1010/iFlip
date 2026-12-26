@@ -53,20 +53,40 @@ public class BackgroundService extends Service {
      * with a notification for a guest that is gone.
      */
     private static volatile boolean wanted;
+    /**
+     * Why the foreground service last failed to start or to enter the
+     * foreground, or null where it last succeeded. Kept in static state, not
+     * only in the log, so Home or Settings can pick it up and say that iOS
+     * is not being held in the background (foregroundFailure()).
+     */
+    private static volatile String foregroundFailure;
 
-    // The held link and its controls, on the main thread.
+    /** The last foreground-start failure, for a screen to show; null: none. */
+    static String foregroundFailure() {
+        return foregroundFailure;
+    }
+
+    private static void noteForegroundFailure(String where, RuntimeException e) {
+        foregroundFailure = where + ": " + e;
+        Log.e("iFlip", "cannot keep iOS running in the background (" + where + ")", e);
+    }
+
+    // The held link and its controls, mostly on the main thread; keepAudio and
+    // takeAudio reach them from the panel's threads, so volatile.
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable update = this::updateControls;
-    private AudioLink audio;
-    private MediaSession session;  // from the first sound the held link plays
-    private boolean playing;  // what the controls show
+    private volatile AudioLink audio;
+    private volatile MediaSession session;  // from the first sound the held link plays
+    private volatile boolean playing;  // what the controls show
+    private volatile int lastStartId;  // for stop() to stop only its own start
 
     static void start(Context c) {
         wanted = true;
         try {
             c.startForegroundService(new Intent(c, WatchActivity.companion ? WatchActivity.KeepAlive.class : BackgroundService.class));
         } catch (RuntimeException e) {  // ForegroundServiceStartNotAllowedException, and the like
-            Log.w("iFlip", "cannot keep iOS running in the background", e);
+            wanted = false;  // nothing was started for a later delivery to hold
+            noteForegroundFailure("startForegroundService refused", e);
         }
     }
 
@@ -74,7 +94,9 @@ public class BackgroundService extends Service {
     static void stop() {
         wanted = false;
         BackgroundService s = running;
-        if (s != null) s.stopSelf();
+        // Only this start: a start delivered after stop() finds wanted false
+        // and ends itself, and must not be killed by the older stop.
+        if (s != null) s.stopSelf(s.lastStartId);
     }
 
     private static boolean audioWanted(Context c) {
@@ -207,17 +229,30 @@ public class BackgroundService extends Service {
             return START_NOT_STICKY;
         }
         running = this;
-        show();  // a foreground start must reach startForeground, even one that ends at once
-        if (!wanted) stopSelf();
+        lastStartId = startId;
+        // A foreground start must reach startForeground, even one that ends at
+        // once. Where that is refused, end this start at once rather than
+        // leaving the system to kill the process for not entering the
+        // foreground in time; the failure stays in foregroundFailure().
+        boolean shown = show();
+        if (!shown || !wanted) stopSelf(startId);
         // Not restarted by the system: a new process has no system running until a boot.
         return START_NOT_STICKY;
     }
 
-    private void show() {
-        // Before Android 14 a service has the types the manifest gives it.
-        if (Build.VERSION.SDK_INT < 34) startForeground(WatchActivity.companion ? 4 : NOTIFICATION, notification());
-        else startForeground(WatchActivity.companion ? 4 : NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                | (audioWanted(this) ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0));
+    /** Enters (or re-enters) the foreground; false where the system refused. */
+    private boolean show() {
+        try {
+            // Before Android 14 a service has the types the manifest gives it.
+            if (Build.VERSION.SDK_INT < 34) startForeground(WatchActivity.companion ? 4 : NOTIFICATION, notification());
+            else startForeground(WatchActivity.companion ? 4 : NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    | (audioWanted(this) ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0));
+            foregroundFailure = null;
+            return true;
+        } catch (RuntimeException e) {
+            noteForegroundFailure("startForeground refused", e);
+            return false;
+        }
     }
 
     private Notification notification() {

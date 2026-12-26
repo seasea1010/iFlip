@@ -228,6 +228,7 @@ public final class HomeActivity extends AppCompatActivity {
         profileBody.addView(profileDetected, rowParams(6));
         profileToggle = new MaterialButtonToggleGroup(this);
         profileToggle.setSingleSelection(true);
+        profileToggle.setSelectionRequired(true);  // tapping the chosen profile keeps it
         FlipProfile.Mode[] modes = FlipProfile.Mode.values();
         for (int i = 0; i < modes.length; i++) {
             MaterialButton choice = button(getString(modes[i].label), true);
@@ -322,10 +323,12 @@ public final class HomeActivity extends AppCompatActivity {
         boolean exitAnswered;
         int downgrades;
         boolean hasExit;
+        boolean hasJavaCrash;  // this app's own last uncaught exception (JavaCrash)
         Setup.CpuCheck cpu;
         boolean kernelOk;
         String kernelRelease;
         long totalMemory;
+        long memoryLimit;
         long freeStorage;
         boolean firmware;
         boolean storageOk;
@@ -360,6 +363,7 @@ public final class HomeActivity extends AppCompatActivity {
             s.mode = FlipProfile.current(app);
             s.downgrades = FlipProfile.consecutiveDowngrades(app);
             s.hasExit = hasExitRecord(app);
+            s.hasJavaCrash = JavaCrash.exists(app);
             s.status = running ? Status.RUNNING
                     : downloading ? Status.DOWNLOADING
                     : setupNeeded || !s.firmware ? Status.NOT_SETUP
@@ -369,6 +373,7 @@ public final class HomeActivity extends AppCompatActivity {
             s.kernelOk = Setup.kernelOk(s.cpu.pauth);
             s.kernelRelease = Setup.kernelRelease();
             s.totalMemory = Setup.totalMemory(app);
+            s.memoryLimit = GuestMemoryLimit.get(app);
             s.freeStorage = Setup.freeStorage(app);
             s.storageOk = Setup.storageOk(app);
             s.storageLocal = Setup.storageOkLocal(app);
@@ -427,7 +432,7 @@ public final class HomeActivity extends AppCompatActivity {
         status = s.status;
         String system = s.device.system;
         subtitle.setText(getString(R.string.home_subtitle, system));
-        crashCard.setVisibility(s.hasExit ? View.VISIBLE : View.GONE);
+        crashCard.setVisibility(s.hasExit || s.hasJavaCrash ? View.VISIBLE : View.GONE);
         switch (s.status) {
             case RUNNING:
                 statusTitle.setText(R.string.home_status_running);
@@ -535,12 +540,26 @@ public final class HomeActivity extends AppCompatActivity {
         int sold = soldMemory(s.totalMemory);
         String size = sold + " GB";
         boolean phone = s.device == Device.PHONE;
-        checkRow(getString(R.string.device_memory),
-                sold >= 8 ? size
+        // As the guide judges it: a guest limit below this device's memory
+        // answers the low-memory warning (the guest trims before Android has
+        // to stop the app), so the warning and its guide go and the limit is
+        // shown instead. Auto keeps the warning, and so does a limit at or
+        // above the device's memory, which protects nothing; that one says why.
+        boolean limitProtects = s.memoryLimit != GuestMemoryLimit.AUTO
+                && (s.totalMemory <= 0 || s.memoryLimit < s.totalMemory);
+        boolean limitTooHigh = s.memoryLimit != GuestMemoryLimit.AUTO
+                && s.totalMemory > 0 && s.memoryLimit >= s.totalMemory
+                && sold < 8 && !(phone && sold == 6);
+        String memory = s.memoryLimit != GuestMemoryLimit.AUTO
+                ? getString(limitTooHigh ? R.string.device_memory_limit_too_high
+                                : R.string.device_memory_limit,
+                        size, GuestMemoryLimit.label(this, s.memoryLimit))
+                : sold >= 8 ? size
                         : phone && sold == 6 ? getString(R.string.device_memory_supported, size)
                         : getString(phone && sold == 4 ? R.string.device_memory_experimental
-                                : R.string.device_memory_low, size),
-                sold <= 6 ? getString(R.string.home_memory_guide) : null);
+                                : R.string.device_memory_low, size);
+        checkRow(getString(R.string.device_memory), memory,
+                sold <= 6 && !limitProtects ? getString(R.string.home_memory_guide) : null);
         String free = Setup.bytes(s.freeStorage);
         checkRow(getString(R.string.device_storage),
                 s.firmware ? getString(R.string.device_storage_installed, free)
@@ -645,6 +664,9 @@ public final class HomeActivity extends AppCompatActivity {
         busy = true;
         safeButton.setEnabled(false);
         final Context app = getApplicationContext();
+        // Hold the process through the boot, as MainActivity does; a failed
+        // safe boot stops it again below.
+        BackgroundService.start(app);
         new Thread(() -> {
             String failure = null;
             try {
@@ -653,6 +675,7 @@ public final class HomeActivity extends AppCompatActivity {
             } catch (java.io.IOException | RuntimeException e) {
                 failure = getString(R.string.safe_failed) + " " + e.getMessage();
             }
+            if (failure != null) BackgroundService.stop();
             final String error = failure;
             main.post(() -> {
                 busy = false;
