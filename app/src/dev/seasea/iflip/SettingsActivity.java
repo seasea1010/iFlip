@@ -2590,14 +2590,15 @@ public final class SettingsActivity extends AppCompatActivity {
         // note belongs only to a guest that really is running.
         final android.content.Context app0 = getApplicationContext();
         new Thread(() -> {
-            boolean running = d == Device.current(app0) && Kernel.isRunning(app0);
+            boolean selected = d == Device.current(app0);
+            boolean running = selected && Kernel.isRunning(app0);
             runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) showConfirmDelete(d, running);
+                if (!isFinishing() && !isDestroyed()) showConfirmDelete(d, selected, running);
             });
         }, "settings-delete-running").start();
     }
 
-    private void showConfirmDelete(Device d, boolean running) {
+    private void showConfirmDelete(Device d, boolean selected, boolean running) {
         Dialogs.danger(Dialogs.builder(this)
                 .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
                 .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name)
@@ -2623,7 +2624,7 @@ public final class SettingsActivity extends AppCompatActivity {
                         }
                         final boolean all = moved;
                         runOnUiThread(() -> {
-                            if (now) {
+                            if (selected) {
                                 // The app opens again at the guide's firmware step: this device went
                                 // through the steps before it already. A root that could not be moved
                                 // is still there to boot, as after a switch.
