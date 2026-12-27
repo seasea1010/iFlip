@@ -317,6 +317,15 @@ final class Kernel {
         boolean tweaks = sileo && panelPrefs.getBoolean(SileoBootstrap.TWEAKS_ENABLED + device.model, false);
         if (sileo && !extra.contains("--sileo")) cmd.add("--sileo");
         if (tweaks && !extra.contains("--tweaks")) cmd.add("--tweaks");
+        // --home-cores pins SpringBoard's main thread to the performance cores for the
+        // first 80 ms after a touch (kernel/home_cores.h). It was opt-in through
+        // ikernel.args, which no boot wrote, so it never ran; pass it by default where
+        // performance cores are few enough to contend for (BootStats.homeCoresWanted, a
+        // Flip 2 class 4P+4E and below). A hand-written flag in ikernel.args is left as
+        // the one copy, and a safe boot passes nothing, as with the other defaults here.
+        if (device == Device.PHONE && !safe && program.isEmpty()
+                && !BootStats.hasFlag(extra, "--home-cores") && homeCoresWanted(c))
+            cmd.add("--home-cores");
         if (device == Device.MAC) {
             cmd.add("--panel");
             cmd.add(macPanelSpec);
@@ -447,6 +456,12 @@ final class Kernel {
             String memoryLimit = safe ? null : GuestMemoryLimit.envValue(c);
             if (memoryLimit != null) builder.environment().put(GuestMemoryLimit.ENV_NAME, memoryLimit);
             else builder.environment().remove(GuestMemoryLimit.ENV_NAME);
+            // ikernel counts gpu-host's memory against the limit where this names
+            // its pid (kernel/proc.cpp), but nothing hands the pid over yet: Gpu
+            // discards the host's Process handle. Remove any inherited value so a
+            // stale pid from the app's own environment is never counted; passing
+            // the real one belongs with Gpu keeping that handle.
+            builder.environment().remove("IDROID_GPU_HOST_PID");
             process = builder
                     .directory(home)
                     .redirectErrorStream(true)
@@ -480,6 +495,58 @@ final class Kernel {
         } catch (IOException e) {
             closeVideo();
             return launchFailed(c, boot, "cannot start ikernel", e);
+        }
+    }
+
+    // A positive --home-cores decision is cached, as Pin caches its M5 finding: a policy
+    // whose CPUs are offline can refuse cpuinfo_max_freq for one boot, and a negative or
+    // unreadable reading is taken again next boot rather than settling the question.
+    private static volatile boolean homeCoresOn;
+
+    /** Whether this CPU is the class --home-cores defaults on for (BootStats.homeCoresWanted). */
+    private static boolean homeCoresWanted(Context c) {
+        if (homeCoresOn) return true;
+        long[][] policies = cpuPolicies();
+        int[] counts = BootStats.homeCoresCounts(policies);
+        boolean wanted = BootStats.homeCoresWanted(policies);
+        if (wanted) {
+            homeCoresOn = true;
+            Log.i(TAG, "home-cores: on (" + counts[0] + " P + " + counts[1] + " E cores)");
+        } else if (FlipProfile.detect(c).flip2) {
+            // The device this default exists for, not getting it: say why in the log.
+            Log.w(TAG, "home-cores: off on a Flip 2 class device ("
+                    + (counts == null ? "cpufreq policies unreadable or symmetric"
+                            : counts[0] + " P + " + counts[1] + " E cores") + ")");
+        }
+        return wanted;
+    }
+
+    /** The CPU's cpufreq policies as {top kHz, CPUs} rows; unreadable ones are left out. */
+    private static long[][] cpuPolicies() {
+        java.util.List<long[]> policies = new java.util.ArrayList<>();
+        File[] dirs = new File("/sys/devices/system/cpu/cpufreq").listFiles();
+        if (dirs != null) for (File dir : dirs) {
+            if (!dir.getName().startsWith("policy")) continue;
+            long khz = readLong(new File(dir, "cpuinfo_max_freq"));
+            int cpus = BootStats.countCpus(readText(new File(dir, "related_cpus")));
+            if (khz > 0 && cpus > 0) policies.add(new long[] {khz, cpus});
+        }
+        return policies.toArray(new long[0][]);
+    }
+
+    private static String readText(File f) {
+        try {
+            return new String(Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.US_ASCII);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static long readLong(File f) {
+        try {
+            return Long.parseLong(readText(f).trim());
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 

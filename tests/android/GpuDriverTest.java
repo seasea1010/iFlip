@@ -499,7 +499,48 @@ public class GpuDriverTest {
         }
     }
 
+    private static void checkRefreshModes() {
+        Gpu.RefreshMode auto = Gpu.RefreshMode.AUTO, hz120 = Gpu.RefreshMode.HZ120,
+                hz90 = Gpu.RefreshMode.HZ90, hz60 = Gpu.RefreshMode.HZ60, hz30 = Gpu.RefreshMode.HZ30;
+        // A 120 Hz panel (the Flip 2) offers 120; 90 only with a real 90 mode.
+        if (!Gpu.RefreshMode.offeredFor(120, false, auto).equals(Arrays.asList(auto, hz120, hz60, hz30)))
+            throw new AssertionError("120 Hz panel choices");
+        if (!Gpu.RefreshMode.offeredFor(120, true, auto).equals(Arrays.asList(auto, hz120, hz90, hz60, hz30)))
+            throw new AssertionError("120+90 Hz panel choices");
+        // A 90 Hz panel offers 90, never 120; a 60 Hz panel and a failed detection
+        // offer the plain set.
+        if (!Gpu.RefreshMode.offeredFor(90, true, auto).equals(Arrays.asList(auto, hz90, hz60, hz30)))
+            throw new AssertionError("90 Hz panel choices");
+        if (!Gpu.RefreshMode.offeredFor(60, false, auto).equals(Arrays.asList(auto, hz60, hz30)))
+            throw new AssertionError("60 Hz panel choices");
+        if (!Gpu.RefreshMode.offeredFor(0, false, auto).equals(Arrays.asList(auto, hz60, hz30)))
+            throw new AssertionError("undetected panel choices");
+        // A saved rate the panel no longer reaches stays listed, in place.
+        if (!Gpu.RefreshMode.offeredFor(60, false, hz120).equals(Arrays.asList(auto, hz120, hz60, hz30)))
+            throw new AssertionError("saved 120 on a 60 Hz panel dropped");
+        if (!Gpu.RefreshMode.offeredFor(120, false, hz90).equals(Arrays.asList(auto, hz120, hz90, hz60, hz30)))
+            throw new AssertionError("saved 90 without a 90 mode dropped");
+        // Boot rate: explicit 120 is bounded by the panel, not by the system-allowed
+        // rate (Android peak or the small-floor 60 folded into it); no ceiling read
+        // falls back to the allowed rate. Auto and the limits are unchanged.
+        if (Gpu.bootRefreshRate(hz120, 60, 120) != 120) throw new AssertionError("explicit 120 capped");
+        if (Gpu.bootRefreshRate(hz120, 60, 90) != 90) throw new AssertionError("explicit 120 over panel");
+        if (Gpu.bootRefreshRate(hz90, 60, 120) != 90) throw new AssertionError("explicit 90 capped");
+        if (Gpu.bootRefreshRate(hz120, 60, 0) != 60) throw new AssertionError("explicit 120, no ceiling");
+        if (Gpu.bootRefreshRate(auto, 120, 0) != 120) throw new AssertionError("auto rate");
+        if (Gpu.bootRefreshRate(auto, 60, 0) != 60) throw new AssertionError("auto small-floor rate");
+        if (Gpu.bootRefreshRate(hz60, 120, 0) != 60) throw new AssertionError("60 limit");
+        if (Gpu.bootRefreshRate(hz30, 120, 0) != 30) throw new AssertionError("30 limit");
+        // CPU drawing holds even an explicit 120 at ikernel's 60; Auto stays unset.
+        if (Gpu.cpuRefreshRate(hz120, 120) != 60) throw new AssertionError("cpu 120 not held at 60");
+        if (Gpu.cpuRefreshRate(hz90, 90) != 60) throw new AssertionError("cpu 90 not held at 60");
+        if (Gpu.cpuRefreshRate(auto, 120) != 0) throw new AssertionError("cpu auto");
+        if (Gpu.cpuRefreshRate(hz30, 120) != 30) throw new AssertionError("cpu 30 limit");
+        if (Gpu.cpuRefreshRate(hz60, 0) != 0) throw new AssertionError("cpu no display");
+    }
+
     public static void main(String[] args) throws Exception {
+        checkRefreshModes();
         checkDriverPolicy();
         checkProbeMessages();
         checkAttempts();

@@ -503,6 +503,100 @@ inline bool parse_vmswap_kb(const char* text, uint64_t* swap_kb) {
   *swap_kb = 0;
   return true;
 }
+// One process's memory from /proc/<pid>/status alone, in kB: the resident split
+// (RssAnon/RssFile/RssShmem) and VmSwap. This is the same accounting the guest's
+// whole use was built from statm + status before: statm's resident minus shared
+// is RssAnon, and its shared is RssFile + RssShmem (the kernel's MM_FILEPAGES +
+// MM_SHMEMPAGES counters, which status reports in kB), so one file read per
+// process replaces two without changing what is summed. A status with no VmSwap
+// or RssShmem line reads those as zero, as parse_vmswap_kb always has; one with
+// no RssAnon or RssFile line, or a figure that cannot be parsed, is a failed
+// read, not a process using nothing. Where name is given, the Name: line's value
+// (the comm, truncated by the kernel) is copied there, NUL-terminated, so a
+// caller handed a bare pid can check the process is the one it meant.
+struct StatusMemoryKb {
+  uint64_t anon = 0, file = 0, shmem = 0, swap = 0;
+};
+inline bool parse_status_memory_kb(const char* text, StatusMemoryKb* out, char* name = nullptr,
+                                   size_t name_cap = 0) {
+  if (!text || !out) return false;
+  StatusMemoryKb parsed;
+  bool have_anon = false, have_file = false;
+  if (name && name_cap) name[0] = '\0';
+  const char* line = text;
+  while (line && *line) {
+    const char* colon = strchr(line, ':');
+    const char* eol = strchr(line, '\n');
+    if (!eol) eol = line + strlen(line);
+    if (colon && colon < eol) {
+      const size_t key_len = static_cast<size_t>(colon - line);
+      uint64_t* field = nullptr;
+      if (key_len == 7 && strncmp(line, "RssAnon", 7) == 0) {
+        field = &parsed.anon;
+        have_anon = true;
+      } else if (key_len == 7 && strncmp(line, "RssFile", 7) == 0) {
+        field = &parsed.file;
+        have_file = true;
+      } else if (key_len == 8 && strncmp(line, "RssShmem", 8) == 0) {
+        field = &parsed.shmem;
+      } else if (key_len == 6 && strncmp(line, "VmSwap", 6) == 0) {
+        field = &parsed.swap;
+      } else if (key_len == 4 && strncmp(line, "Name", 4) == 0 && name && name_cap) {
+        const char* value = colon + 1;
+        while (value < eol && (*value == ' ' || *value == '\t')) ++value;
+        const size_t len = std::min(static_cast<size_t>(eol - value), name_cap - 1);
+        memcpy(name, value, len);
+        name[len] = '\0';
+      }
+      if (field) {
+        const char* value = colon + 1;
+        while (value < eol && (*value == ' ' || *value == '\t')) ++value;
+        if (value >= eol || *value < '0' || *value > '9') return false;
+        char* end = nullptr;
+        *field = strtoull(value, &end, 10);
+        if (!end || end == value) return false;
+      }
+    }
+    line = *eol ? eol + 1 : nullptr;
+  }
+  if (!have_anon || !have_file) return false;
+  *out = parsed;
+  return true;
+}
+// How many bytes one tick's batch aims to give back, beside shed_budget's count
+// cap (which stays as the safety valve): victims are taken largest first within
+// their tier until their measured sizes reach this, so one 200 MiB helper is not
+// followed by seven bystanders just because the count allowed eight. The aim is
+// the deficit to the on-demand level on whichever side is tighter, the host's
+// MemAvailable or the guest cap's remaining share, floored at the drop
+// ShedBackoff counts as effective (its minimum, or a share of the use where that
+// is larger: a batch aiming under it would be judged ineffective however it
+// went) and capped per tick, so a deep shortage is still re-measured between batches
+// instead of mass-killed in one; severe pressure caps higher. Zero means no
+// byte aim, the count alone governs: at or above the on-demand level shedding
+// only trims the excess on-demand extensions back to their count limit, where
+// stopping early on bytes would leave the excess in place. Pure, like
+// shed_pressure, so host tests can pin it.
+inline uint64_t shed_byte_budget(long pct, const ShedLevels& levels, long total_kb, long avail_kb,
+                                 uint64_t limit_bytes, uint64_t used_bytes, bool used_ok) {
+  if (pct >= levels.ondemand_pct) return 0;
+  uint64_t deficit = 0;
+  if (total_kb > 0 && avail_kb >= 0) {
+    const long target_kb = levels.ondemand_pct * total_kb / 100;
+    if (avail_kb < target_kb)
+      deficit = std::max(deficit, static_cast<uint64_t>(target_kb - avail_kb) * 1024);
+  }
+  if (limit_bytes && used_ok) {
+    const uint64_t target_used = static_cast<uint64_t>(
+        static_cast<__int128>(limit_bytes) * (100 - levels.ondemand_pct) / 100);
+    if (used_bytes > target_used) deficit = std::max(deficit, used_bytes - target_used);
+  }
+  constexpr uint64_t kFloorBytes = 16ull << 20;  // ShedBackoff::kMinDropBytes
+  const uint64_t ceiling = pct < levels.severe_pct ? 512ull << 20 : 256ull << 20;
+  const uint64_t floor =
+      std::min(ceiling, used_ok ? std::max(kFloorBytes, used_bytes / 200) : kFloorBytes);
+  return std::clamp(deficit, floor, ceiling);
+}
 // What was shed, by path, so that one iOS starts again at once is not killed in a loop. The
 // extension that draws the wallpaper is in use while it shows: shed, it comes straight back, and
 // killing it every 20 s for as long as memory stays low costs its whole launch each time and

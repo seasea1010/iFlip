@@ -49,6 +49,7 @@ final class LogShare {
                     + ThermalSnapshot.describe(new File("/sys"), thermalStatus(c)) + "\n"
                     + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
                     + "\n- GPU driver: " + Gpu.driverSummary(c, home)
+                    + "\n- Boot: " + bootLine(home)
                     + ExitReport.archiveDetail(c, guest.system)
                     + "\n\n" + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
@@ -57,6 +58,25 @@ final class LogShare {
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
+    }
+
+    /**
+     * The last boot's one line (BootStats.summaryLine): this process's boot where it has
+     * one, else the line MainActivity kept in boot-stats.txt when that boot reached Home,
+     * so a share after the app process died still says how the boot went.
+     */
+    private static String bootLine(File home) {
+        BootStats stats = Kernel.stats;
+        if (stats != null) return stats.summaryLine();
+        try {
+            String kept = new String(java.nio.file.Files.readAllBytes(
+                    new File(home, "boot-stats.txt").toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            if (!kept.isEmpty()) return kept;
+        } catch (IOException ignored) {
+            // No boot reached Home under this app yet, or the file is gone.
+        }
+        return "none recorded (no boot in this process, none kept from an earlier one)";
     }
 
     private static int thermalStatus(Context c) {

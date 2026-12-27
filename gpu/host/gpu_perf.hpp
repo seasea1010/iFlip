@@ -26,6 +26,15 @@
 // FrameHint classifies the library, translator and display threads by their kernel names.
 // The host also places its client threads, which carry requests from guest processes.
 //
+// The background shader compile pool (`rvg-compile-*`) and the Mali driver's own background
+// threads go the other way: nice +4 and, where the plan has a P set, pinned to the efficiency
+// cores that may run (the allowed CPUs outside the P set), so a compile burst cannot take a
+// performance core from a frame thread. That pin needs at least two efficiency cores in the
+// allowed set: one would pile the whole pool onto a single core, and none (a cpuset that
+// excludes the efficiency cluster, as some foreground cpusets do) leaves the threads unpinned
+// at nice +4, which the plan's log line says. A refused pin is logged once per thread and
+// retried by the next scan, like the frame threads'.
+//
 // A Snapdragon 8s Gen 4 (SM8735: 1x Cortex-X4 at 3.21 GHz, 3x A720 at 3.0, 2x A720 at 2.8, 2x
 // A720 at 2.02) has four policies, 2.02 to 3.21 GHz, so its P set is six of its eight cores: the
 // two slowest A720s are left to the guest's own work. This is the layout the phone in
@@ -60,11 +69,14 @@ struct GpuPolicy {
   std::vector<int> cpus;
 };
 
-// The plan a CPU's policies and the CPUs that may run give: the performance cores, and one line
-// saying how they were read, for the log.
+// The plan a CPU's policies and the CPUs that may run give: the performance cores, the
+// efficiency cores that may run beside them (the allowed CPUs outside the P set; empty where
+// there is no P set, or where the cpuset excludes the efficiency cluster), and one line saying
+// how they were read, for the log.
 struct GpuPlan {
   bool has_p_cores = false;
   std::vector<int> cpus;
+  std::vector<int> e_cpus;
   long min_khz = 0;
   long max_khz = 0;
   std::string why;
@@ -217,6 +229,10 @@ inline GpuPlan gpu_plan(const std::vector<GpuPolicy>& policies, const std::vecto
   }
   plan.cpus.assign(p_set.begin(), p_set.end());
   std::sort(plan.cpus.begin(), plan.cpus.end());
+  for (int c : allowed)
+    if (!p_set.count(c)) plan.e_cpus.push_back(c);
+  std::sort(plan.e_cpus.begin(), plan.e_cpus.end());
+  plan.e_cpus.erase(std::unique(plan.e_cpus.begin(), plan.e_cpus.end()), plan.e_cpus.end());
   plan.has_p_cores = true;
   snprintf(line, sizeof line, "the P set is %zu of the %zu CPUs that may run (%ld to %ld MHz)",
            plan.cpus.size(), total, hw_min_khz / 1000, hw_max_khz / 1000);
@@ -261,6 +277,9 @@ class GpuPerf {
   // Whether a placement is planned at all.
   bool has_p_cores() const { return plan_.has_p_cores; }
   const std::vector<int>& p_cpus() const { return plan_.cpus; }
+  // The efficiency cores the background compile threads are pinned to, where the plan has
+  // enough of them (see compile_cpus_locked); empty where they stay unpinned.
+  const std::vector<int>& e_cpus() const { return plan_.e_cpus; }
   const std::vector<int>& allowed_cpus() const { return last_allowed_; }
   bool has_pending_scan() const { return pending_scan_.load(std::memory_order_relaxed); }
   // Which of a placement's two calls a thread refused, and with what errno.
@@ -337,29 +356,38 @@ class GpuPerf {
         } else if (refused.refused) {
           note_refusal(t.tid, t.comm, refused);
         }
+      } else if (is_background_thread(t.comm)) {
+        boosted_.erase(t.tid);
+        // A managed pin under another name (or none) is not this thread's: the TID was
+        // recycled, or the thread was placed as a frame thread. Drop it rather than
+        // restoring a stranger's affinity; only a pin recorded under this name is ours.
+        auto mit = managed_affinity_.find(t.tid);
+        if (mit != managed_affinity_.end() && mit->second.comm != t.comm)
+          managed_affinity_.erase(mit);
+        auto it = background_.find(t.tid);
+        if (it != background_.end() && it->second == t.comm &&
+            background_affinity_intact_locked(t.tid))
+          continue;
+        Refusal refused;
+        if (place_background_locked(t.tid, t.comm, &refused)) {
+          background_[t.tid] = t.comm;
+          bg_refused_.erase(t.tid);
+        } else if (refused.refused) {
+          auto rit = bg_refused_.find(t.tid);
+          if (rit == bg_refused_.end() || rit->second.comm != t.comm ||
+              rit->second.affinity != refused.affinity) {
+            bg_refused_[t.tid] = {t.comm, refused.affinity};
+            say_("the CPU placement: the background %s for %s (%d) on tid %d was refused; "
+                 "the next scan tries it again",
+                 refused.affinity ? "affinity" : "priority", t.comm.c_str(), refused.error,
+                 static_cast<int>(t.tid));
+          }
+        }
       } else {
         boosted_.erase(t.tid);
         managed_affinity_.erase(t.tid);
-        if (is_compile_thread(t.comm)) {
-          auto it = background_.find(t.tid);
-          if (it != background_.end() && it->second == t.comm) continue;
-          if (seams_.set_nice(t.tid, kCompileNice) == 0) {
-            background_[t.tid] = t.comm;
-            bg_refused_.erase(t.tid);
-          } else {
-            int err = errno;
-            auto rit = bg_refused_.find(t.tid);
-            if (rit == bg_refused_.end() || rit->second != t.comm) {
-              bg_refused_[t.tid] = t.comm;
-              say_("the CPU placement: the background priority for %s (%d) on tid %d was refused; "
-                   "the next scan tries it again",
-                   t.comm.c_str(), err, static_cast<int>(t.tid));
-            }
-          }
-        } else {
-          background_.erase(t.tid);
-          bg_refused_.erase(t.tid);
-        }
+        background_.erase(t.tid);
+        bg_refused_.erase(t.tid);
       }
     }
     for (auto it = boosted_.begin(); it != boosted_.end();)
@@ -404,12 +432,22 @@ class GpuPerf {
            kind == FrameHint::ThreadKind::kVgpu || comm.compare(0, 11, "gpu-client-") == 0;
   }
 
-  // Whether `comm` is a background shader compile pool thread: lowered to nice +4 without P-core
-  // pinning so shader compiles yield CPU and prime cores to frame and compositor threads.
-  // Match only the post-rename `rvg-compile-` prefix; `reims-vgpu.grap` is shared by frame
-  // workers (control, ring, queue, lane, surface) before their `rvg-*` rename and stays untouched.
+  // Whether `comm` is a background shader compile pool thread: lowered to nice +4 and pinned
+  // to the efficiency cores so shader compiles yield CPU and prime cores to frame and
+  // compositor threads. Match only the post-rename `rvg-compile-` prefix; `reims-vgpu.grap`
+  // is shared by frame workers (control, ring, queue, lane, surface) before their `rvg-*`
+  // rename and stays untouched.
   static bool is_compile_thread(const std::string& comm) {
     return comm.compare(0, 12, "rvg-compile-") == 0;
+  }
+
+  // Whether `comm` is a background thread placed with the compile pool: the pool itself, and
+  // the Mali driver's deferred-work threads (`mali-utility-*`, `mali-mem-purge`,
+  // `mali-cmar-*`, as their 15-byte comms truncate them). `mali-event-hand` is not one: it
+  // carries frame completions and is placed with the frame threads.
+  static bool is_background_thread(const std::string& comm) {
+    return is_compile_thread(comm) || comm.compare(0, 13, "mali-utility-") == 0 ||
+           comm.compare(0, 14, "mali-mem-purge") == 0 || comm.compare(0, 10, "mali-cmar-") == 0;
   }
 
   const GpuPlan& plan() const { return plan_; }
@@ -557,6 +595,57 @@ class GpuPerf {
     if (seams_.get_cpus(tid, &current) != 0) return false;
     normalize_cpus(current);
     return current == plan_.cpus;
+  }
+
+  // The efficiency cores a background thread is pinned to: the plan's, where at least two of
+  // them may run. Fewer leaves the thread unpinned (the plan's log line says why): one core
+  // would pile the whole compile pool onto it, and none is a cpuset that excludes the
+  // efficiency cluster, where a pin to it would be refused whole.
+  const std::vector<int>* compile_cpus_locked() const {
+    return plan_.has_p_cores && plan_.e_cpus.size() >= 2 ? &plan_.e_cpus : nullptr;
+  }
+
+  // Whether a background thread already holds the affinity place_background_locked would give
+  // it, so a scan need not place it again. A pin of ours that the plan no longer wants (the
+  // efficiency cores left the cpuset) is not intact: it is restored to the allowed set.
+  bool background_affinity_intact_locked(int32_t tid) const {
+    const std::vector<int>* target = compile_cpus_locked();
+    auto it = managed_affinity_.find(tid);
+    if (!target) return it == managed_affinity_.end() || it->second.cpus == last_allowed_;
+    if (!seams_.get_cpus) return it != managed_affinity_.end() && it->second.cpus == *target;
+    std::vector<int> current;
+    if (seams_.get_cpus(tid, &current) != 0) return false;
+    normalize_cpus(current);
+    return current == *target;
+  }
+
+  // Places one background thread: nice +4, and the efficiency-core pin where the plan has
+  // one, or the restore of a pin the plan no longer wants. `refused` says which call said
+  // no, when one did; the next scan tries again.
+  bool place_background_locked(int32_t tid, const std::string& comm, Refusal* refused) {
+    Refusal r;
+    if (seams_.set_nice(tid, kCompileNice) != 0) {
+      r.refused = true;
+      r.error = errno;
+    }
+    const std::vector<int>* target = compile_cpus_locked();
+    auto it = managed_affinity_.find(tid);
+    const bool restore = !target && it != managed_affinity_.end() && !last_allowed_.empty() &&
+                         it->second.cpus != last_allowed_;
+    if (target || restore) {
+      const std::vector<int>& cpus = target ? *target : last_allowed_;
+      if (seams_.set_cpus(tid, cpus) != 0) {
+        r.refused = true;
+        r.affinity = true;
+        r.error = errno;
+      } else {
+        auto& entry = managed_affinity_[tid];
+        entry.cpus = cpus;
+        entry.comm = comm;
+      }
+    }
+    if (refused) *refused = r;
+    return !r.refused;
   }
 
   // Retain hardware cpufreq policies observed while their CPUs were online. Linux returns -EBUSY
@@ -729,6 +818,8 @@ class GpuPerf {
     last_allowed_ = std::move(allowed);
     if (was_planned) {
       boosted_.clear();
+      background_.clear();  // the efficiency set may have moved with the allowed set
+      bg_refused_.clear();
       placed_at_ = {};
     }
     merge_policies_locked(seams_.policies());
@@ -741,8 +832,16 @@ class GpuPerf {
         say_("the CPU placement: %s", plan_.why.c_str());
       } else {
         std::string cpus = format_cpus(plan_.cpus);
-        say_("the CPU placement: %s; the frame threads get nice -8 on cpu %s", plan_.why.c_str(),
-             cpus.c_str());
+        std::string compile;
+        if (plan_.e_cpus.size() >= 2)
+          compile = "the compile threads get nice +4 on cpu " + format_cpus(plan_.e_cpus);
+        else if (plan_.e_cpus.size() == 1)
+          compile = "the compile threads get nice +4 unpinned (one efficiency core may run)";
+        else
+          compile = "the compile threads get nice +4 unpinned (no efficiency core may run "
+                    "in this cpuset)";
+        say_("the CPU placement: %s; the frame threads get nice -8 on cpu %s; %s",
+             plan_.why.c_str(), cpus.c_str(), compile.c_str());
       }
     }
     return was_planned;
@@ -939,10 +1038,15 @@ class GpuPerf {
   // Under lock: each thread already given render priority, by the name it had: a thread whose TID
   // the kernel gives to another is not mistaken for the one that had it.
   std::unordered_map<int32_t, std::string> boosted_;
-  // Under lock: each background compile thread already given kCompileNice, by name.
+  // Under lock: each background thread already placed, by name.
   std::unordered_map<int32_t, std::string> background_;
-  // Under lock: each background compile thread whose refusal has already been logged, by name.
-  std::unordered_map<int32_t, std::string> bg_refused_;
+  // Under lock: each background thread whose refusal has already been logged, by name and by
+  // which call refused, so the other call's refusal still gets its line.
+  struct BgRefusal {
+    std::string comm;
+    bool affinity = false;
+  };
+  std::unordered_map<int32_t, BgRefusal> bg_refused_;
   struct ManagedAffinity {
     std::vector<int> cpus;
     std::string comm;

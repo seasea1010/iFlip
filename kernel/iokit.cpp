@@ -3198,6 +3198,13 @@ bool swap_replaces_frame(const Swap& swap) {
   return swap.presentable || Composer::composes(swap);
 }
 
+bool same_swap_waits(const std::vector<SwapEvent>& a, const std::vector<SwapEvent>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (a[i].name != b[i].name || a[i].value != b[i].value) return false;
+  return true;
+}
+
 void* show_swaps(void*) {
   // Only this dedicated display worker gets render priority. SwapEnd itself
   // can run on a guest worker that will later take unrelated work.
@@ -3205,11 +3212,65 @@ void* show_swaps(void*) {
   setpriority(PRIO_PROCESS, 0, -8);
   constexpr uint64_t kHiddenRetryIntervalMs = 100;
   std::vector<SwapEvent> shown;  // the signals of the swap on the glass
+  bool front_copied = false;     // the host's display holds its own copy of the front picture
   bool settle = false;
   uint64_t last_present_ms = 0;
+  // --log frames only, once a second while swaps are handled: how many were presented, how
+  // many of those named the surface the swap before presented (and the same wait events: the
+  // closest thing to a generation a swap carries, and not proof of the same picture -- a
+  // surface can be redrawn in place, by the GPU or the CPU, under the same wait value, and
+  // its layers can differ), and how many were superseded without a present. A still screen
+  // that keeps presenting shows up here as presents a second, most of them same-surface;
+  // one whose compositor has stopped shows up as no line at all.
+  uint64_t stat_since_ms = 0, stat_presented = 0, stat_same_surface = 0, stat_same_wait = 0;
+  uint64_t stat_superseded_cpu = 0, stat_superseded_gpu = 0;
+  uint32_t prev_surface = 0;
+  std::vector<SwapEvent> prev_waits;
+  bool prev_composed = false, have_prev = false;
+  auto flush_stats = [&] {
+    const uint64_t now = frames_now_ms();
+    if (!stat_since_ms) {
+      stat_since_ms = now;
+      return;
+    }
+    if (now - stat_since_ms < 1000) return;
+    logf("frame presents: %llu presented (%llu same surface, %llu same surface and wait), "
+         "superseded cpu %llu gpu %llu in %llu ms",
+         (unsigned long long)stat_presented, (unsigned long long)stat_same_surface,
+         (unsigned long long)stat_same_wait, (unsigned long long)stat_superseded_cpu,
+         (unsigned long long)stat_superseded_gpu, (unsigned long long)(now - stat_since_ms));
+    stat_since_ms = now;
+    stat_presented = stat_same_surface = stat_same_wait = 0;
+    stat_superseded_cpu = stat_superseded_gpu = 0;
+  };
+  auto note_present = [&](const Swap& s, bool composed) {
+    if (!log_on(Log::kFrames)) return;
+    const bool same_surface =
+        have_prev && !composed && !prev_composed && s.surface && s.surface == prev_surface;
+    ++stat_presented;
+    if (same_surface) {
+      ++stat_same_surface;
+      if (same_swap_waits(s.waits, prev_waits)) ++stat_same_wait;
+    }
+    prev_surface = s.surface;
+    prev_waits = s.waits;
+    prev_composed = composed;
+    have_prev = true;
+    flush_stats();
+  };
+  auto note_superseded = [&](bool on_host) {
+    if (!log_on(Log::kFrames)) return;
+    if (on_host)
+      ++stat_superseded_gpu;
+    else
+      ++stat_superseded_cpu;
+    flush_stats();
+  };
   for (;;) {
     Swap swap;
     bool superseded_evented = false;
+    bool superseded_on_host = false;
+    uint64_t newer_requested = 0;
     {
       std::unique_lock<std::mutex> hold(g_swaps_lock);
       while (g_swaps.empty()) {
@@ -3227,30 +3288,65 @@ void* show_swaps(void*) {
       }
       swap = std::move(g_swaps.front());
       g_swaps.pop_front();
+      const bool newer_replaces = !g_swaps.empty() && !g_swaps.front().blank &&
+                                  !is_eventless_swap(g_swaps.front()) &&
+                                  swap_replaces_frame(g_swaps.front());
+      if (newer_replaces) newer_requested = g_swaps.front().requested;
       superseded_evented =
           !g_front_on_host.load() &&
           last_present_ms != 0 &&
           (frames_now_ms() - last_present_ms) < kHiddenRetryIntervalMs &&
-          !swap.blank && !is_eventless_swap(swap) &&
-          !g_swaps.empty() && !g_swaps.front().blank && !is_eventless_swap(g_swaps.front()) &&
-          swap_replaces_frame(g_swaps.front());
+          !swap.blank && !is_eventless_swap(swap) && newer_replaces;
+      // The same on the GPU host's display: a newer evented swap that replaces the frame is
+      // already queued, so this one's picture would be copied to the display only to be
+      // dropped there for the newer one. Skip the copy (and, for a composed swap, the
+      // composing), but only where the host holds its own copy of the front picture and no
+      // release is still owed for the swap on the glass (`front_copied`, which leaves
+      // `shown` empty; a held front that named no signal also leaves it empty, and the host
+      // may still be reading that surface). With a release owed,
+      // the newer swap's producer may be waiting on it -- a two-surface compositor draws its
+      // third frame into the first surface once that release fires, and the present skipped
+      // here is what would have fired it -- and firing it early would let that surface be
+      // redrawn while the host still shows it. This swap must itself be a frame that would
+      // be copied: a cursor-only or invalid-layout swap presents nothing to save, and its
+      // signals are owed until the next present as they are now.
+      superseded_on_host = g_front_on_host.load() && front_copied && shown.empty() && !swap.blank &&
+                           !is_eventless_swap(swap) && swap_replaces_frame(swap) && newer_replaces;
     }
+    // Not where this swap asks for a presentation still to come and the newer one asks for a
+    // later one, or for none: the compositor pipelined two refreshes and this thread merely
+    // woke late, so this picture can still make its refresh and the newer one is held for
+    // its own. Where its time has come, or both ask for the same refresh, the newer wins.
+    if (superseded_on_host && swap.requested &&
+        (newer_requested == 0 || newer_requested > swap.requested) &&
+        commpage::absolute_time() < swap.requested)
+      superseded_on_host = false;
     if (swap.blank) {
       // The GPU's host shows the surface no longer, so the compositor may let go of it
       // and any pending release signals from the previous swap can fire immediately.
       last_present_ms = 0;
+      front_copied = false;
+      have_prev = false;
+      prev_surface = 0;
+      prev_waits.clear();
+      prev_composed = false;
       if (g_front_on_host.exchange(false)) gpu::present_surface(0);
       for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
       shown.clear();
       continue;
     }
-    if (superseded_evented) {
-      // A newer valid evented swap is already queued behind this one while presentation
-      // is off the host display. Release any pending signals from the previous uncopied
-      // front BEFORE waiting on this swap's producer events so a two-surface compositor
-      // reusing that buffer cannot deadlock against its own release, then retire this
-      // swap's signals immediately without calling present().
-      if (!shown.empty()) {
+    if (superseded_evented || superseded_on_host) {
+      // A newer valid evented swap is already queued behind this one. Off the host display,
+      // release any pending signals from the previous uncopied front BEFORE waiting on this
+      // swap's producer events so a two-surface compositor reusing that buffer cannot
+      // deadlock against its own release. On the host display no release is owed (above) and
+      // the front stays on the glass until the newer swap replaces it: neither retire it nor
+      // touch `shown` or g_front_on_host. Either way this swap's own waits are waited for
+      // before its signals fire, in queue order, so its surface is not reused while its
+      // producer may still write it, and it is told of here -- the host never saw it, so no
+      // report of its comes from there, and a report at the last beat leaves the
+      // compositor's timer where it runs (frame_info_tell).
+      if (superseded_evented && !shown.empty()) {
         retire_front();
         for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
         shown.clear();
@@ -3260,6 +3356,7 @@ void* show_swaps(void*) {
       for (const SwapEvent& e : swap.signals) gpu::event_signal(e.name, e.value);
       if (swap.held) iosurface::unhold(swap.surface);
       frame_info_tell(swap.id, 0, 0);
+      note_superseded(superseded_on_host);
       continue;
     }
     const bool trace_frames = log_on(Log::kFrames);
@@ -3297,6 +3394,7 @@ void* show_swaps(void*) {
       copied = present(swap.id, swap.surface, &swap, shown.empty() && g_front_on_host.load(), not_before_ns);
     }
     last_present_ms = frames_now_ms();
+    front_copied = copied && !composed;
     if (asked_ns && copied) {
       const uint64_t replied_ns = frames_now_ns();
       uint64_t budget_ns;
@@ -3313,6 +3411,7 @@ void* show_swaps(void*) {
     }
     if (swap.held) iosurface::unhold(swap.surface);
     if (trace_frames) frames_note(taken_ms, swap.queued_ns / 1000000);
+    note_present(swap, composed);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
     shown = std::move(swap.signals);

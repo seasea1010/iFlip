@@ -7,4 +7,7 @@
     <string name="clip_long">テキストが 4087 UTF-8 バイトを超えています</string>
     <string name="clip_title">クリップボード</string>
     <string name="clip_detail">iFlip アシスタント経由でプレーンテキストをやり取りします</string>
+    <string name="clip_send_mac">Android のテキストを Mac のクリップボードにコピー</string>
+    <string name="clip_get_mac">Mac のテキストを Android のクリップボードにコピー</string>
+    <string name="clip_long_mac">テキストが 65,534 UTF-8 バイトを超えています</string>
 </resources>

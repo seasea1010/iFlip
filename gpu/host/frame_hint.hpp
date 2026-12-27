@@ -376,7 +376,7 @@ class FrameHint {
     }
     send(session_, reported_ns);
     if (send(guest_session_, guest_ns) && seams_.guest_runtime) ++guest_errors_;
-    note(now, actual_ns, drawn);
+    note(now, actual_ns, drawn, period_ns);
   }
 
   // A thread of iOS's that carries the frame (kFrameThread), `compositor` where it is the one
@@ -1041,11 +1041,14 @@ class FrameHint {
     say_("the frame hint: the session of %zu threads was refused", asked);
   }
 
-  // Once a second while presents are reported: the confirmed draws' median and longest time from
-  // swap to picture, the target, and how many presents timed out without a draw.
-  void note(int64_t now, int64_t actual_ns, bool drawn) {
+  // Once a second while presents are reported: the confirmed draws' median, p95, p99 and
+  // longest time from swap to picture, the target, how many draws took longer than the
+  // refresh period they were reported against, and how many presents timed out without a
+  // draw. One line: the percentiles and counts ride in it rather than adding lines.
+  void note(int64_t now, int64_t actual_ns, bool drawn, int64_t period_ns) {
     if (drawn) {
       if (times_.size() < kTimes) times_.push_back(actual_ns);
+      if (actual_ns > period_ns) ++over_period_;
     } else {
       ++timed_out_;
     }
@@ -1054,17 +1057,21 @@ class FrameHint {
     const double seconds = (now - since_) / 1e9;
     if (!times_.empty()) {
       std::sort(times_.begin(), times_.end());
-      say_("the frame hint: %zu frames in %.2f s took %.1f ms from swap to picture at the median (longest %.1f) "
-           "against %.2f ms; %zu threads",
-           times_.size(), seconds, times_[times_.size() / 2] / 1e6, times_.back() / 1e6,
-           target_ns_ / 1e6, tids_.size() + guest_tids_.size());
+      const size_t n = times_.size();
+      // Nearest rank, clamped: at 60 frames p95 is the 58th, p99 the longest.
+      const auto percentile = [&](size_t p) {
+        return times_[std::min(n - 1, (p * n) / 100)] / 1e6;
+      };
+      say_("the frame hint: %zu frames in %.2f s took %.1f ms from swap to picture at the median "
+           "(p95 %.1f, p99 %.1f, longest %.1f) against %.2f ms; %zu over period, "
+           "%zu presents timed out; %zu threads",
+           n, seconds, times_[n / 2] / 1e6, percentile(95), percentile(99), times_.back() / 1e6,
+           target_ns_ / 1e6, over_period_, timed_out_, tids_.size() + guest_tids_.size());
     } else {
-      say_("the frame hint: 0 frames drawn in %.2f s against %.2f ms; %zu threads", seconds,
-           target_ns_ / 1e6, tids_.size() + guest_tids_.size());
+      say_("the frame hint: 0 frames drawn in %.2f s against %.2f ms; %zu presents timed out; "
+           "%zu threads",
+           seconds, target_ns_ / 1e6, timed_out_, tids_.size() + guest_tids_.size());
     }
-    if (timed_out_)
-      say_("the frame hint: %zu presents timed out waiting for the window's draw in %.2f s",
-           timed_out_, seconds);
     if (guest_samples_ || guest_errors_) {
       say_("guest work: %u samples, %u above copy, %lld us mean CPU, %u errors",
            guest_samples_, guest_bounds_,
@@ -1073,6 +1080,7 @@ class FrameHint {
     }
     times_.clear();
     timed_out_ = 0;
+    over_period_ = 0;
     since_ = now;
   }
 
@@ -1112,6 +1120,7 @@ class FrameHint {
   int64_t since_ = 0;
   std::vector<int64_t> times_;
   size_t timed_out_ = 0;
+  size_t over_period_ = 0;  // confirmed draws longer than their refresh period, this second
   std::unordered_map<int32_t, uint64_t> vgpu_ticks_;  // live kVgpu TIDs' last cumulative stat ticks
   bool has_tick_baseline_ = false;
 };

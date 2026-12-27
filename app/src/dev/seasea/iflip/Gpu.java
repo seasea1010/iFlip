@@ -830,21 +830,31 @@ final class Gpu {
         // saver is on the guest may pace above the 60 Hz panel until saver turns off.
         // Settings' refresh rate lowers that rate, for this boot, the same way: the guest then
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
-        // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
-        float allowed = allowedRate(c, device, a.small);
-        int limit = RefreshMode.current(c).hz;
-        if (limit > 0 && allowed > limit) allowed = limit;
-        if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
+        // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not
+        // saturate them -- unless the user explicitly chose 90 or 120 Hz in Settings. That
+        // choice is the opt-in, so it is honoured even on a small-floor attempt and even
+        // where Android's own peak setting is lower, bounded only by what the panel itself
+        // can do (panelCeilingRate); PanelView then asks the window for that mode. Auto and
+        // the 60/30 limits keep the system-allowed, small-floor-capped rate.
+        RefreshMode mode = RefreshMode.current(c);
+        float allowed = allowedRate(c, device, mode.hz > 60 ? false : a.small);
+        float ceiling = mode.hz > 60 ? panelCeilingRate(c, device) : 0;
+        float rate = bootRefreshRate(mode, allowed, ceiling);
+        if (rate >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(rate)));
         return o;
     }
 
     /**
-     * The refresh rate Settings gives iOS from the next boot: as fast as the screen allows, or
-     * lowered to 60 or 30 Hz (steadier motion and less battery; the least work for a slow
-     * processor). The one source of the guest's --refresh, with allowedRate.
+     * The refresh rate Settings gives iOS from the next boot: as fast as the screen allows
+     * (Auto), an explicit 120 or 90 Hz where the panel reaches it, or lowered to 60 or 30 Hz
+     * (steadier motion and less battery; the least work for a slow processor). The one
+     * source of the guest's --refresh, with allowedRate and panelCeilingRate. Saved by name,
+     * so the order here is only the order Settings lists them in.
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
+        HZ120(R.string.settings_refresh_120, R.string.settings_refresh_120_detail, 120),
+        HZ90(R.string.settings_refresh_90, R.string.settings_refresh_90_detail, 90),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 
@@ -872,16 +882,67 @@ final class Gpu {
         void save(Context c) {
             c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
         }
+
+        /**
+         * The choices Settings offers on this screen: Auto, the high rates this panel can
+         * actually reach (120 Hz on a 120 Hz panel, 90 Hz on a 90 Hz one), then 60 and 30.
+         * Detection failing (no display to read) offers the plain Auto/60/30 set.
+         */
+        static List<RefreshMode> offered(Context c) {
+            float ceiling = 0;
+            boolean mode90 = false;
+            for (float rate : panelModeRates(c, Device.current(c))) {
+                ceiling = Math.max(ceiling, rate);
+                if (Math.abs(rate - 90) <= 1) mode90 = true;
+            }
+            return offeredFor(ceiling, mode90, current(c));
+        }
+
+        static List<RefreshMode> offeredFor(float ceiling, boolean mode90, RefreshMode current) {
+            List<RefreshMode> modes = new ArrayList<>();
+            modes.add(AUTO);
+            if (ceiling >= 119) modes.add(HZ120);
+            // 90 only where the panel itself beats at 90, or tops out near it: pacing the
+            // guest at 90 on a panel whose modes are 120 and 60 would judder.
+            if (ceiling >= 89 && (ceiling < 119 || mode90)) modes.add(HZ90);
+            modes.add(HZ60);
+            modes.add(HZ30);
+            // A saved choice this panel no longer reaches (another screen, a mode gone)
+            // stays listed and checked, never silently dropped; the boot bounds it by the
+            // panel (bootRefreshRate) and Settings says what this screen reaches.
+            if (current != null && !modes.contains(current)) {
+                int at = 1;
+                while (at < modes.size() && modes.get(at).hz > current.hz) at++;
+                modes.add(at, current);
+            }
+            return modes;
+        }
+    }
+
+    /**
+     * ikernel's --refresh rate for a GPU boot: an explicit 90/120 is bounded by the panel
+     * itself (ceiling, panelCeilingRate), not by Android's peak setting or the small-floor
+     * cap already folded into `allowed`; with no ceiling read it falls back to `allowed`.
+     * Auto takes `allowed` as it is, a 60/30 limit lowers it.
+     */
+    static float bootRefreshRate(RefreshMode mode, float allowed, float ceiling) {
+        if (mode.hz > 60 && ceiling > 0) return Math.min(mode.hz, ceiling);
+        return mode.hz > 0 ? Math.min(mode.hz, allowed) : allowed;
     }
 
     /**
      * ikernel's --refresh for a boot that draws on the CPU, where options() is not used: the
-     * selected ceiling bounded by the screen, including equality; Auto remains 0.
+     * selected ceiling bounded by the screen, including equality; Auto remains 0 (ikernel's
+     * 60 Hz default). CPU drawing never beats past that 60, so an explicit 90/120 is held
+     * there too; Settings says so beside the choice.
      */
     static int limitedRate(Context c) {
-        int limit = RefreshMode.current(c).hz;
-        if (limit <= 0) return 0;
-        float rate = Math.min(limit, allowedRate(c, false));
+        return cpuRefreshRate(RefreshMode.current(c), allowedRate(c, false));
+    }
+
+    static int cpuRefreshRate(RefreshMode mode, float allowed) {
+        if (mode.hz <= 0) return 0;
+        float rate = Math.min(Math.min(mode.hz, 60), allowed);
         return rate >= 10 ? Math.round(rate) : 0;
     }
 
@@ -920,6 +981,51 @@ final class Gpu {
                 allowed = Math.max(allowed, m.getRefreshRate());
         if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
         return allowed;
+    }
+
+    /**
+     * The fastest rate the guest's screen itself can refresh at, ignoring Android's
+     * peak_refresh_rate cap: what an explicit 90/120 choice is bounded by, and what
+     * Settings offers those choices from. 0 when no display could be read.
+     */
+    static float panelCeilingRate(Context c) {
+        return panelCeilingRate(c, Device.current(c));
+    }
+
+    private static float panelCeilingRate(Context c, Device device) {
+        float ceiling = 0;
+        for (float rate : panelModeRates(c, device)) ceiling = Math.max(ceiling, rate);
+        return ceiling;
+    }
+
+    /**
+     * The rates the guest's screen can refresh at, at its current resolution: the
+     * supported modes of the default display the same size as its active mode (a faster
+     * mode at a smaller size is not one the guest can be shown at), or, for macOS/tvOS
+     * with a connected presentation display, that display's active mode alone -- the same
+     * display choice allowedRate makes. Empty when no display or mode could be read.
+     */
+    private static List<Float> panelModeRates(Context c, Device device) {
+        List<Float> rates = new ArrayList<>();
+        Display d = device == Device.MAC || device == Device.TV ? ExternalDisplay.pickDisplay(c) : null;
+        if (d != null) {
+            Display.Mode now = d.getMode();
+            if (now != null) rates.add(now.getRefreshRate());
+            return rates;
+        }
+        DisplayManager dm = c.getSystemService(DisplayManager.class);
+        d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        if (d == null) return rates;
+        Display.Mode now = d.getMode();
+        if (now == null) return rates;
+        Display.Mode[] modes = d.getSupportedModes();
+        if (modes != null)
+            for (Display.Mode m : modes)
+                if (m.getPhysicalWidth() == now.getPhysicalWidth()
+                        && m.getPhysicalHeight() == now.getPhysicalHeight())
+                    rates.add(m.getRefreshRate());
+        if (rates.isEmpty()) rates.add(now.getRefreshRate());
+        return rates;
     }
 
     /** An APK reinstall can change all the timestamps without changing any GPU code. */

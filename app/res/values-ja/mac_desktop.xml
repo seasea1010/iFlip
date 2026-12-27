@@ -110,4 +110,17 @@
     <string name="mac_desktop_restart_body_unknown">以前のセッションから macOS がすでに起動しています。%1$s を反映するため、今すぐ再起動しますか？</string>
     <string name="mac_desktop_restart_now">再起動して開始</string>
     <string name="mac_desktop_open_without_restart">現在のセッションを開く</string>
+    <string name="settings_mac_mouse">タッチをマウスとして使う</string>
+    <string name="settings_mac_mouse_detail">「タッチをマウスとして使う」では、タップでクリック、スライドでドラッグします。2 本指でタップすると右クリック、スライドするとスクロールします。キーバーのポインターボタンを長押しするとモードを選べます。</string>
+    <string name="mac_command_key">Command キーと Mac のショートカット</string>
+    <string name="mac_shortcut_undo">元に戻す</string>
+    <string name="mac_shortcut_redo">やり直す</string>
+    <string name="mac_shortcut_find">検索</string>
+    <string name="mac_shortcut_save">保存</string>
+    <string name="mac_shortcut_full_screen">フルスクリーン</string>
+    <string name="mac_unicode_input">Android の入力方法で入力します。Mac では一時的に Unicode 16進数入力を使います。</string>
+    <string name="mac_unicode_unavailable">Unicode 入力を利用できません。Mac にサインインしてから、もう一度お試しください。</string>
+    <string name="mac_unicode_modifier">送信されませんでした。テキストを入力する前に修飾キーを離してください。</string>
+    <string name="mac_unicode_unsupported">送信されませんでした。このテキストには対応していない文字が含まれています。クリップボードを使って Mac にコピーしてください。</string>
+    <string name="mac_unicode_retry">テキストは送信されませんでした。入力が終わるのを待ってから、一度に 256 文字まででお試しください。</string>
 </resources>

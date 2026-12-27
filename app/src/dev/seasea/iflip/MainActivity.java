@@ -488,6 +488,21 @@ public class MainActivity extends Activity {
         if (device.ios()) {
             homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)), () -> {
                 FlipProfile.noteGuestReady(getApplicationContext());
+                // The boot in one line, once: to the log, and kept beside the root so the
+                // shared logs' device.txt still has it after this process is gone.
+                BootStats boot = Kernel.stats;
+                String line = boot == null ? null : boot.takeHomeLine();
+                if (line != null) {
+                    android.util.Log.i("iFlip", line);
+                    try {
+                        java.nio.file.Files.write(
+                                new java.io.File(Kernel.home(getApplicationContext()),
+                                        "boot-stats.txt").toPath(),
+                                (line + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    } catch (java.io.IOException e) {
+                        android.util.Log.w("iFlip", "cannot keep the boot line", e);
+                    }
+                }
                 if (orientationLock != null) orientationLock.onHomeReady();
                 int boot = Kernel.generation();
                 runOnUiThread(() -> {

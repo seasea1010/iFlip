@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="cellular_status">携帯電波表示</string>
+    <string name="cellular_status_detail">この端末の電波状況・キャリア・ネットワークの種類を iOS のステータスバーに表示します。表示のみで、オンにした場合は次回の iOS 起動時から反映されます。</string>
+    <string name="cellular_status_revoked">オンですが、電話の権限がありません。タップしてオフにします。</string>
+    <string name="cellular_status_denied">Android の設定で iFlip に「電話」の権限を許可してから、ここに戻って携帯電波表示をオンにしてください。</string>
+</resources>

@@ -329,8 +329,20 @@ static void clear_deferred(int slot) {  // g_client_lock held
   g_deferred[slot].used = 0;
 }
 
+// Defined with the listener below; the workers that start earlier tune themselves by it.
+static void pin_to_perf_cores(const char* label);
+
+// A display worker's name, priority and cores, set once where it starts. The priority is
+// this thread's own (its tid), never the whole app's.
+static void tune_worker(const char* name, int nice_value) {
+  pthread_setname_np(pthread_self(), name);
+  setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), nice_value);
+  pin_to_perf_cores(name);
+}
+
 static void* release_worker(void* unused) {
   (void)unused;
+  tune_worker("display-release", -4);
   const short failed = POLLERR | POLLHUP | POLLNVAL;
   int peer = -1;
   uint32_t generation = 0;
@@ -592,7 +604,7 @@ static int64_t fence_time(int fd) {
 
 static void* glass_main(void* arg) {
   (void)arg;
-  pthread_setname_np(pthread_self(), "display-glass");
+  tune_worker("display-glass", -4);
   for (;;) {
     pthread_mutex_lock(&g_glass_lock);
     while (!g_glass_count) pthread_cond_wait(&g_glass_changed, &g_glass_lock);
@@ -1241,15 +1253,41 @@ static void serve(int fd) {
   LOGI("display link: the host is gone");
 }
 
+// A CPU list as sysfs writes it ("0-3,5"): the mask it names, added to `mask`.
+static void parse_cpu_list(const char* buf, cpu_set_t* mask) {
+  const char* p = buf;
+  while (*p) {
+    while (*p == ' ' || *p == ',' || *p == '\t' || *p == '\n' || *p == '\r') ++p;
+    if (!*p) break;
+    char* end = NULL;
+    long a = strtol(p, &end, 10);
+    if (end == p) break;
+    p = end;
+    long b = a;
+    if (*p == '-') {
+      b = strtol(p + 1, &end, 10);
+      if (end > p + 1) p = end; else b = a;
+    }
+    for (long c = a; c <= b && c >= 0 && c < CPU_SETSIZE; ++c) CPU_SET((int)c, mask);
+  }
+}
+
 // Pins the calling thread to the performance clusters (every cpufreq policy faster than
-// the slowest by 10%), when there are at least four of those CPUs; a homogeneous host is
-// left alone. The mask is intersected with the thread's inherited affinity.
-static void pin_to_perf_cores(void) {
+// the slowest by 10%), where at least three of those CPUs are alive and allowed to this
+// thread; fewer than that and the thread keeps the cores it has, since pinning it to one
+// or two would queue it behind whatever else lands there. A homogeneous host is left
+// alone. The mask is intersected with the thread's inherited affinity and with the CPUs
+// online now (a policy's related_cpus names its offline ones too). One line of log says
+// what was done, each time a worker starts.
+static void pin_to_perf_cores(const char* label) {
   struct { long khz; cpu_set_t mask; } pols[16];
   int npol = 0;
   long min_khz = 0, max_khz = 0;
   DIR* d = opendir("/sys/devices/system/cpu/cpufreq");
-  if (!d) return;
+  if (!d) {
+    LOGI("display link: %s unpinned (no cpufreq policies to read)", label);
+    return;
+  }
   struct dirent* e;
   while ((e = readdir(d)) != NULL && npol < 16) {
     if (strncmp(e->d_name, "policy", 6) != 0) continue;
@@ -1269,40 +1307,60 @@ static void pin_to_perf_cores(void) {
     buf[n] = '\0';
     pols[npol].khz = khz;
     CPU_ZERO(&pols[npol].mask);
-    const char* p = buf;
-    while (*p) {
-      while (*p == ' ' || *p == ',' || *p == '\t' || *p == '\n' || *p == '\r') ++p;
-      if (!*p) break;
-      char* end = NULL;
-      long a = strtol(p, &end, 10);
-      if (end == p) break;
-      p = end;
-      long b = (*p == '-') ? strtol(p + 1, &end, 10) : a;
-      if (end > p) p = end;
-      for (long c = a; c <= b && c >= 0 && c < CPU_SETSIZE; ++c) CPU_SET((int)c, &pols[npol].mask);
-    }
+    parse_cpu_list(buf, &pols[npol].mask);
     if (CPU_COUNT(&pols[npol].mask) == 0) continue;
     if (min_khz == 0 || khz < min_khz) min_khz = khz;
     if (khz > max_khz) max_khz = khz;
     ++npol;
   }
   closedir(d);
-  if (npol < 2 || max_khz <= min_khz + min_khz / 10) return;
-  cpu_set_t want;
+  if (npol < 2 || max_khz <= min_khz + min_khz / 10) {
+    LOGI("display link: %s unpinned (no faster cluster: %d policies, %ld-%ld kHz)", label, npol,
+         min_khz, max_khz);
+    return;
+  }
+  cpu_set_t want, cur, eff;
   CPU_ZERO(&want);
   for (int i = 0; i < npol; ++i)
     if (pols[i].khz > min_khz + min_khz / 20) CPU_OR(&want, &want, &pols[i].mask);
-  if (CPU_COUNT(&want) < 4) return;
-  cpu_set_t cur, eff;
-  if (sched_getaffinity(0, sizeof cur, &cur) != 0) return;
+  if (sched_getaffinity(0, sizeof cur, &cur) != 0) {
+    LOGI("display link: %s unpinned (affinity unreadable: %s)", label, strerror(errno));
+    return;
+  }
   CPU_AND(&eff, &want, &cur);
-  if (CPU_COUNT(&eff) > 0) sched_setaffinity(0, sizeof eff, &eff);
+  // The CPUs alive now; where the list cannot be read, the affinity above is the word.
+  FILE* f = fopen("/sys/devices/system/cpu/online", "r");
+  if (f) {
+    char buf[256];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    cpu_set_t online;
+    CPU_ZERO(&online);
+    parse_cpu_list(buf, &online);
+    if (CPU_COUNT(&online) > 0) CPU_AND(&eff, &eff, &online);
+  }
+  if (CPU_COUNT(&eff) < 3) {
+    LOGI("display link: %s unpinned (only %d performance cores alive and allowed)", label,
+         CPU_COUNT(&eff));
+    return;
+  }
+  if (sched_setaffinity(0, sizeof eff, &eff) != 0) {
+    LOGI("display link: %s unpinned (affinity refused: %s)", label, strerror(errno));
+    return;
+  }
+  char cpus[128] = "";
+  size_t used = 0;
+  for (int c = 0; c < CPU_SETSIZE && used + 8 < sizeof cpus; ++c) {
+    if (!CPU_ISSET(c, &eff)) continue;
+    used += (size_t)snprintf(cpus + used, sizeof cpus - used, "%s%d", used ? "," : "", c);
+  }
+  LOGI("display link: %s pinned to performance cores %s", label, cpus);
 }
 
 static void* listen_main(void* arg) {
   const char* name = arg;
-  setpriority(PRIO_PROCESS, 0, -8);
-  pin_to_perf_cores();
+  tune_worker("display-listen", -8);
   pthread_mutex_lock(&g_lock);
   hint_init_for_tid((int32_t)syscall(SYS_gettid));
   pthread_mutex_unlock(&g_lock);
@@ -1516,15 +1574,29 @@ JNIEXPORT void JNICALL Java_dev_seasea_iflip_DisplayLink_setPanel(JNIEnv* env, j
   (void)env;
   (void)cls;
   pthread_mutex_lock(&g_lock);
+  const int32_t transform = transform_for_quarter_turns(quarter_turns);
+  const int same = left == g_left && top == g_top && width == g_width && height == g_height &&
+                   transform == g_transform && on == g_shown;
   g_left = left, g_top = top, g_width = width, g_height = height;
-  g_transform = transform_for_quarter_turns(quarter_turns);
+  g_transform = transform;
   g_shown = on;
-  if (!on) pace(0, 0, 0);
+  if (!on && !same) pace(0, 0, 0);
   if (g_layer) {
-    ASurfaceTransaction* t = ASurfaceTransaction_create();
-    set_look(t);
-    ASurfaceTransaction_apply(t);
-    ASurfaceTransaction_delete(t);
+    // No transaction where SurfaceFlinger already has this look: a repeat of the same
+    // rectangle (every relayout, rotation check and power report makes one) is then free.
+    // The look, not the arguments, is compared, so a change nothing on screen can show
+    // yet (the rectangle while no frame is up, the power while the alpha is 0) is only
+    // recorded, and the frame or fade that makes it show carries it. A layer made since
+    // the last telling has told_any clear (setSurface), so it is always told in full;
+    // a layer moved to a new parent was told there (setSurface's set_look).
+    struct Look look;
+    look_now(&look);
+    if (!g_layer->told_any || memcmp(&look, &g_layer->told, sizeof look) != 0) {
+      ASurfaceTransaction* t = ASurfaceTransaction_create();
+      set_look(t);
+      ASurfaceTransaction_apply(t);
+      ASurfaceTransaction_delete(t);
+    }
   }
   pthread_mutex_unlock(&g_lock);
 }
@@ -1648,10 +1720,20 @@ JNIEXPORT void JNICALL Java_dev_seasea_iflip_DisplayLink_setCursorPos(
   g_cursor_panel_h = panel_h > 0 ? (uint32_t)panel_h : 0;
   g_cursor_visible = visible ? 1 : 0;
   if (g_cursor_control) {
-    ASurfaceTransaction* t = ASurfaceTransaction_create();
-    set_cursor_state(t);
-    ASurfaceTransaction_apply(t);
-    ASurfaceTransaction_delete(t);
+    // As setPanel: no transaction where the cursor's layer already has this look. The
+    // told cursor belongs to the control there is: a new control is told its state where
+    // it is made (attach_cursor_image), a moved one where it is reparented (setSurface's
+    // set_look), and a new image carries the state with it (attach_cursor_image again),
+    // so a look that matches needs nothing sent. The position is recorded either way, for
+    // the panel change or frame that next makes it show differently.
+    struct CursorLook look;
+    cursor_look(&look);
+    if (!g_layer || memcmp(&look, &g_layer->told.cursor, sizeof look) != 0) {
+      ASurfaceTransaction* t = ASurfaceTransaction_create();
+      set_cursor_state(t);
+      ASurfaceTransaction_apply(t);
+      ASurfaceTransaction_delete(t);
+    }
   }
   pthread_mutex_unlock(&g_lock);
 }

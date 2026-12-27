@@ -322,10 +322,11 @@ void test_late_frame_workers() {
   check(perf.refresh_due(0), "fast pictures request a scan even without swap timing");
   check(fake.scans == 1, "the present thread does not scan");
   perf.apply_placement();
-  check(fake.scans == 2 && fake.nices.size() == 4 && fake.pins.size() == 3 &&
+  check(fake.scans == 2 && fake.nices.size() == 4 && fake.pins.size() == 4 &&
             fake.nices[1] == std::make_pair(102, -8) && fake.nices[2] == std::make_pair(103, -8) &&
-            fake.nices[3] == std::make_pair(104, GpuPerf::kCompileNice),
-        "late ring and lane workers get render priority, the compiler gets background priority unpinned");
+            fake.nices[3] == std::make_pair(104, GpuPerf::kCompileNice) &&
+            joined(fake.affinities[104]) == "6,7",
+        "late ring and lane workers get render priority, the compiler gets background priority on the efficiency cores");
 
   fake.threads[1] = {105, "rvg-ring0-0"};
   requests = 0;
@@ -1704,8 +1705,8 @@ void test_mt6899_no_import_worker_placement() {
     check(nice_of(tid) == 0 && joined(fake.affinities[tid]) == "0,1,2,3,4,5,6",
           "background views-age, views-let-go, and reims-vgpu.pres stay unboosted and unpinned");
   }
-  check(nice_of(108) == GpuPerf::kCompileNice && joined(fake.affinities[108]) == "0,1,2,3,4,5,6",
-        "rvg-compile-0 stays at nice +4 without P-core pin");
+  check(nice_of(108) == GpuPerf::kCompileNice && joined(fake.affinities[108]) == "0,1,2,3",
+        "rvg-compile-0 gets nice +4 on the efficiency cores, off the P cores");
 
   // Widening to 0-7 repairs affinity on all four workers onto 4-7.
   fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
@@ -1715,6 +1716,73 @@ void test_mt6899_no_import_worker_placement() {
     check(joined(fake.affinities[tid]) == "4,5,6,7",
           "MT6899 full 0-7 cpuset repairs completion-handoff, staged-copy, and views workers onto 4-7");
   }
+  check(joined(fake.affinities[108]) == "0,1,2,3",
+        "MT6899 widening keeps rvg-compile-0 on the efficiency cores");
+}
+
+void test_compile_efficiency_placement() {
+  // Flip 2 class (Dimensity 7300X): 4x A55 + 4x A78. Frame threads on the A78s, the compile
+  // pool and the Mali background threads on the A55s; mali-event-hand stays a frame thread.
+  Fake fake;
+  g = &fake;
+  fake.policies = {{2000000, {0, 1, 2, 3}}, {2500000, {4, 5, 6, 7}}};
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.threads = {{101, "m2v-submit"},      {102, "rvg-compile-0"}, {103, "rvg-compile-1"},
+                  {104, "mali-utility-wo"}, {105, "mali-mem-purge"}, {106, "mali-cmar-backe"},
+                  {107, "mali-event-hand"}};
+  for (const auto& t : fake.threads) fake.affinities[t.tid] = fake.allowed;
+  GpuPerf perf(seam_say, test_seams());
+  perf.init();
+  check(joined(perf.p_cpus()) == "4,5,6,7" && joined(perf.e_cpus()) == "0,1,2,3",
+        "4P+4E plan splits frame and compile cores");
+  check(logged("the compile threads get nice +4 on cpu 0-3") == 1,
+        "the plan line names the compile cores");
+  fake.now = std::chrono::steady_clock::time_point(std::chrono::seconds(90));
+  perf.apply_placement();
+  check(joined(fake.affinities[101]) == "4,5,6,7" && joined(fake.affinities[107]) == "4,5,6,7",
+        "frame and Mali event threads pin to the P cores");
+  for (int32_t tid : {102, 103, 104, 105, 106})
+    check(joined(fake.affinities[tid]) == "0,1,2,3",
+          "compile and Mali background threads pin to the efficiency cores");
+  const size_t pins = fake.pins.size(), nices = fake.nices.size();
+  fake.now += std::chrono::milliseconds(500);
+  perf.apply_placement();
+  check(fake.pins.size() == pins && fake.nices.size() == nices,
+        "an unchanged scan does not re-place background threads");
+
+  // A cpuset that excludes the efficiency cluster: no pin, one plan line saying so, and the
+  // pins placed above are restored to the allowed set rather than left narrowed.
+  fake.allowed = {4, 5, 6, 7};
+  fake.now += std::chrono::milliseconds(500);
+  perf.apply_placement();
+  check(logged("the compile threads get nice +4 unpinned (no efficiency core may run") == 1,
+        "a P-only cpuset logs the compile threads unpinned once");
+  for (int32_t tid : {102, 103, 104, 105, 106})
+    check(joined(fake.affinities[tid]) == "4,5,6,7",
+          "the efficiency pin is restored when the cpuset excludes it");
+
+  // One efficiency core may run: still unpinned, rather than piling the pool onto it.
+  fake.allowed = {3, 4, 5, 6, 7};
+  fake.now += std::chrono::milliseconds(500);
+  perf.apply_placement();
+  check(logged("the compile threads get nice +4 unpinned (one efficiency core may run)") == 1,
+        "one efficiency core leaves the compile threads unpinned");
+
+  // A refused efficiency pin is logged once per thread, retried each scan, and lands once
+  // the refusal lifts.
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.refuse_cpus = true;
+  for (int i = 0; i < 3; ++i) {
+    fake.now += std::chrono::milliseconds(500);
+    perf.apply_placement();
+  }
+  check(logged("the background affinity for rvg-compile-0 (22) on tid 102 was refused") == 1,
+        "a refused background affinity is logged once with errno");
+  fake.refuse_cpus = false;
+  fake.now += std::chrono::milliseconds(500);
+  perf.apply_placement();
+  check(joined(fake.affinities[102]) == "0,1,2,3",
+        "the efficiency pin lands once the refusal lifts");
 }
 
 }  // namespace
@@ -1751,6 +1819,7 @@ int main() {
   test_restricted_cpuset_burst_caches_allowed();
   test_live_default_seams_placement();
   test_mt6899_no_import_worker_placement();
+  test_compile_efficiency_placement();
   printf("%s: %d failure(s)\n", failures ? "FAIL" : "ok", failures);
   return failures != 0;
 }

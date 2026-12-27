@@ -610,6 +610,24 @@ void test_timeout_samples() {
         "a second of only timeouts logs them without a swap-to-picture sample");
 }
 
+void test_percentile_summary() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  fake.now = 5000000000;
+  FrameHint hint(seam_say, test_seams(), &fake);
+  // 100 draws against an 8 ms period: 90 at 4 ms, 9 at 10 ms, 1 at 20 ms, and 3 timeouts.
+  for (int i = 0; i < 90; ++i) hint.report(4000000, 8000000);
+  for (int i = 0; i < 9; ++i) hint.report(10000000, 8000000);
+  hint.report(20000000, 8000000);
+  for (int i = 0; i < 3; ++i) hint.report(50000000, 8000000, false);
+  fake.now += 1000000000;
+  hint.report(50000000, 8000000, false);  // closes the second; the timeout joins its count
+  check(logged("100 frames in") == 1 && logged("p95 10.0, p99 20.0, longest 20.0") == 1 &&
+            logged("10 over period, 4 presents timed out") == 1,
+        "the one-second line carries p95, p99, over-period and timed-out counts");
+}
+
 void test_library_threads_excluded_at_all_counts() {
   // <= 31 total threads: kLibrary workers never enter the session, and worker churn does not call setThreads.
   {
@@ -2287,6 +2305,7 @@ void test_no_import_workers_and_fresh_other_priority() {
 int main() {
   test_frame_policy();
   test_timeout_samples();
+  test_percentile_summary();
   test_thread_cap();
   test_reporter_moves();
   test_reporter_after_worker_rename();

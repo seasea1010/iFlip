@@ -50,6 +50,47 @@ public class BootStatsTest {
         expect(next, 560001, null);
     }
 
+    private static void homeLineAndCores() {
+        BootStats boot = new BootStats(1000, 0);
+        if (boot.takeHomeLine() != null) throw new AssertionError("no home line before Home");
+        boot.launched = 2200;
+        boot.connection(3400);
+        boot.sample(5600, 1, 60);
+        boot.gpu = true;
+        boot.home(43000);
+        String line = boot.takeHomeLine();
+        if (!"boot stats: launched 1.2 s, panel 2.4 s, first frame 4.6 s, home 42.0 s, "
+                .concat("fps 0 at 60 Hz, GPU").equals(line))
+            throw new AssertionError("home line: " + line);
+        if (boot.takeHomeLine() != null) throw new AssertionError("home line taken twice");
+        if (!line.equals(boot.summaryLine())) throw new AssertionError("summary line stands");
+
+        if (!BootStats.hasFlag(java.util.Arrays.asList("--refresh", "60", "--home-cores"), "--home-cores")
+                || BootStats.hasFlag(java.util.Arrays.asList("--only", "--home-cores"), "--home-cores")
+                || BootStats.hasFlag(java.util.Arrays.asList("/bin/example", "--home-cores"), "--home-cores")
+                || BootStats.hasFlag(java.util.Collections.<String>emptyList(), "--home-cores"))
+            throw new AssertionError("hasFlag reads options, not values or guest arguments");
+
+        // Flip 2 class 4P+4E: on. Flagship 6P+2E and a symmetric CPU: off. 2P+6E: on.
+        if (!BootStats.homeCoresWanted(new long[][] {{2000000, 4}, {2500000, 4}}))
+            throw new AssertionError("4P+4E wants home cores");
+        if (BootStats.homeCoresWanted(new long[][] {{2035000, 2}, {2800000, 2}, {3000000, 3}, {3210000, 1}}))
+            throw new AssertionError("6P+2E does not want home cores");
+        if (!BootStats.homeCoresWanted(new long[][] {{1800000, 6}, {2600000, 2}}))
+            throw new AssertionError("2P+6E wants home cores");
+        if (BootStats.homeCoresWanted(new long[][] {{2400000, 8}})
+                || BootStats.homeCoresWanted(new long[][] {{2400000, 4}, {2500000, 4}})
+                || BootStats.homeCoresWanted(new long[][] {})
+                || BootStats.homeCoresWanted(new long[][] {{0, 4}, {2500000, 4}}))
+            throw new AssertionError("symmetric, single or unreadable policies stay off");
+        if (BootStats.countCpus("0 1 2 3\n") != 4 || BootStats.countCpus("0-3,5") != 5
+                || BootStats.countCpus("") != 0 || BootStats.countCpus("0-x") != 0)
+            throw new AssertionError("countCpus reads sysfs lists");
+        int[] counts = BootStats.homeCoresCounts(new long[][] {{2200000, 4}, {3000000, 3}, {3250000, 1}});
+        if (counts == null || counts[0] != 4 || counts[1] != 4)
+            throw new AssertionError("3-cluster counts");
+    }
+
     private static void checkPanelSpec(String base, java.util.List<String> extra, String expected) {
         String got = BootStats.resolvePanelSpec(base, extra);
         if (!expected.equals(got))
@@ -81,6 +122,7 @@ public class BootStatsTest {
         if (!Boolean.FALSE.equals(BootStats.macPanelPortrait(portraitBoot)))
             throw new AssertionError("effective panel override wins over portrait preference");
         slowBoot();
+        homeLineAndCores();
         carPlay(BootStats.CarPlayMode.DISPLAY, "", "");
         carPlay(BootStats.CarPlayMode.DISPLAY, "--sileo --panel 1x1@1", "--sileo --panel 1x1@1");
         carPlay(BootStats.CarPlayMode.DISPLAY, "--carplay --sileo --carplay", "--sileo");

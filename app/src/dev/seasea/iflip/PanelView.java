@@ -177,8 +177,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private SurfaceHolder externalHolder;  // guarded by lock; the external display macOS or tvOS is on
     private int externalWidth, externalHeight;  // guarded by lock
     private int surfaceWidth, surfaceHeight;  // guarded by lock
+    private int surfaceFormat;         // guarded by lock; of the last surfaceChanged since created
+    private boolean surfaceChangedSeen;  // guarded by lock; a surfaceChanged landed since created
     private int layoutWidth, layoutHeight;  // guarded by lock
     private boolean surfaceCleared;    // guarded by lock
+    // The inputs the panel's rectangle was last made for (layoutScreen): a call with the
+    // same ones again has nothing to redo. Guarded by lock.
+    private boolean layoutCached;
+    private int cachedLayoutWidth, cachedLayoutHeight, cachedQuarterTurns;
+    private int cachedPanelWidth, cachedPanelHeight;
+    private int cachedSurfaceWidth, cachedSurfaceHeight, cachedExternalWidth, cachedExternalHeight;
+    private long cachedHostSize;
+    private float cachedZoom, cachedZoomX, cachedZoomY;
+    private boolean cachedPixelPerfect, cachedAboveNavigationBar, cachedExternal, cachedWatchPip;
     private int settleFrames;          // guarded by lock; frames a resized surface is still redrawn on
     private boolean trackpadDrawn;     // guarded by lock
     private volatile boolean panelOn = true;
@@ -674,6 +685,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         synchronized (lock) {
             surfaceReady = true;
             surfaceCleared = false;
+            surfaceChangedSeen = false;  // a new surface's first change is never a repeat
+            // Nor is its first layout: placeLayer below runs before the surface's size
+            // lands, so the layout after it must place the layer at that size again.
+            layoutCached = false;
             trackpadDrawn = false;
             downSince = SystemClock.uptimeMillis();  // nobody saw how long it has been down
             hasExternal = externalHolder != null;
@@ -691,22 +706,54 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        boolean hasExternal;
+        boolean hasExternal, sameSurface;
         synchronized (lock) {
             hasExternal = externalHolder != null;
-            surfaceCleared = false;
+            // The same surface at the same size and format again (a fold, an inset or a
+            // rotation check can land one): its buffers are the ones already posted, so
+            // the cleared state stands and no settle redraw is armed. A resized or
+            // reformatted surface, and the first change of a created one, take the full
+            // path below, settle included: that is what replaces a stale-sized buffer.
+            sameSurface = surfaceChangedSeen && width == surfaceWidth && height == surfaceHeight
+                    && format == surfaceFormat;
+            surfaceChangedSeen = true;
+            surfaceFormat = format;
             surfaceWidth = width;
             surfaceHeight = height;
-            settleFrames = hasExternal ? 0 : SETTLE_FRAMES;
-            if (hasExternal) trackpadDrawn = false;
+            if (!sameSurface) {
+                surfaceCleared = false;
+                settleFrames = hasExternal ? 0 : SETTLE_FRAMES;
+                if (hasExternal) trackpadDrawn = false;
+            }
         }
+        boolean layoutChanged = false;
         if (!hasExternal) {
-            if (!watch && !mac && getWidth() > 0 && getHeight() > 0) layoutScreen(getWidth(), getHeight());
-            else layoutScreen(width, height);
+            if (!watch && !mac && getWidth() > 0 && getHeight() > 0) layoutChanged = layoutScreen(getWidth(), getHeight());
+            else layoutChanged = layoutScreen(width, height);
         }
-        draw();
-        removeCallbacks(settle);
-        if (!hasExternal) postOnAnimation(settle);
+        if (!sameSurface) {
+            draw();
+            removeCallbacks(settle);
+            if (!hasExternal) postOnAnimation(settle);
+            return;
+        }
+        // Nothing about the surface or the rectangle moved. Where the picture under the
+        // GPU's layer is already the posted black (or a settle redraw is still coming,
+        // and the trackpad, on an external display, is already drawn), a whole-canvas
+        // post would only repeat it: placeLayer keeps the layer's alpha and power fresh
+        // (the native side sends no transaction for an unchanged look), and the fade and
+        // the splash keep their own draw path (surfaceCleared is false while they show,
+        // so they never take this branch). Anything else draws once, as before, without
+        // re-arming the settle: the buffer's size never changed.
+        boolean redundant;
+        synchronized (lock) {
+            redundant = !layoutChanged && (surfaceCleared || settleFrames > 0)
+                    && (externalHolder == null || trackpadDrawn);
+        }
+        if (redundant) {
+            placeLayer();
+            refreshControls();
+        } else draw();
     }
 
     /**
@@ -738,6 +785,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             synchronized (lock) {
                 surfaceReady = false;
                 surfaceWidth = surfaceHeight = 0;
+                surfaceChangedSeen = false;
                 settleFrames = 0;
                 surfaceCleared = false;
                 trackpadDrawn = false;
@@ -818,18 +866,39 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (getWidth() > 0 && getHeight() > 0) layoutScreen(getWidth(), getHeight());
     }
 
-    /** The panel's rectangle, centered in the view. */
-    private void layoutScreen(int width, int height) {
+    /**
+     * The panel's rectangle, centered in the view. False where every input the rectangle
+     * is made from is the one it was last made for, and nothing was redone: no rectangle,
+     * no layer placement, no layout word. The alpha fade is not this path's to keep
+     * moving (draw's tick is, and surfaceCleared is false while it runs), and a new link
+     * or connection is told the quarter turns where it lands (setLink, onConnection), so
+     * neither is lost by standing still here.
+     */
+    private boolean layoutScreen(int width, int height) {
         int q = displayQuarterTurns(width, height);
         float aspect = defaultAspect;
         int panelWidth = 0, panelHeight = 0;
         long hostSize = 0;  // the host's, where the layout is made for it
+        boolean watchPip = watch && getContext() instanceof WatchActivity
+                && ((WatchActivity) getContext()).isInPictureInPictureMode();
+        boolean pixelPerfectNow = pixelPerfect, aboveNavigationBarNow = aboveNavigationBar;
+        float zoomNow, zoomXNow, zoomYNow;
+        int surfaceWidthNow, surfaceHeightNow, externalWidthNow, externalHeightNow;
+        boolean externalNow;
         synchronized (lock) {
             if (frame != null) {
                 aspect = (float) frame.getWidth() / frame.getHeight();
                 panelWidth = frame.getWidth();
                 panelHeight = frame.getHeight();
             }
+            zoomNow = zoom;
+            zoomXNow = zoomX;
+            zoomYNow = zoomY;
+            surfaceWidthNow = surfaceWidth;
+            surfaceHeightNow = surfaceHeight;
+            externalWidthNow = externalWidth;
+            externalHeightNow = externalHeight;
+            externalNow = externalHolder != null;
         }
         if (panelWidth == 0 && !watch) {
             // Hardware rendering: the pictures go to the layer, not through the link's frames, so
@@ -847,36 +916,50 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 hostSize = 0;
             }
         }
+        synchronized (lock) {
+            if (layoutCached && width == cachedLayoutWidth && height == cachedLayoutHeight
+                    && q == cachedQuarterTurns && panelWidth == cachedPanelWidth
+                    && panelHeight == cachedPanelHeight && hostSize == cachedHostSize
+                    && zoomNow == cachedZoom && zoomXNow == cachedZoomX && zoomYNow == cachedZoomY
+                    && surfaceWidthNow == cachedSurfaceWidth && surfaceHeightNow == cachedSurfaceHeight
+                    && externalWidthNow == cachedExternalWidth && externalHeightNow == cachedExternalHeight
+                    && externalNow == cachedExternal && watchPip == cachedWatchPip
+                    && pixelPerfectNow == cachedPixelPerfect
+                    && aboveNavigationBarNow == cachedAboveNavigationBar) return false;
+        }
+        int panelWidthIn = panelWidth, panelHeightIn = panelHeight;  // before a watch sizes its own
         boolean rotated = (q & 1) != 0;
         int frameWidth = rotated ? panelHeight : panelWidth;
         int frameHeight = rotated ? panelWidth : panelHeight;
         float displayAspect = rotated && aspect > 0f ? 1f / aspect : aspect;
         float w = Math.min(width, height * displayAspect), h;
         if (watch) {
-            w *= getContext() instanceof WatchActivity && ((WatchActivity) getContext()).isInPictureInPictureMode()
-                    ? 0.76f : WATCH_FILL;
+            w *= watchPip ? 0.76f : WATCH_FILL;
             if (panelWidth == 0) panelWidth = Device.WATCH.panelWidth;
             // Whole pixels where there is room for two or more of them; a small window takes what fits.
             if (w >= 2 * panelWidth) w = (float) Math.floor(w / panelWidth) * panelWidth;
         }
         h = w / displayAspect;
-        boolean nativeSize = pixelPerfect && frameWidth > 0 && frameHeight > 0
+        boolean nativeSize = pixelPerfectNow && frameWidth > 0 && frameHeight > 0
                 && frameWidth <= width && frameHeight <= height;
         if (nativeSize) {
             w = frameWidth;
             h = frameHeight;
         } else if (!watch && !mac && zoomButton == null
                 && (Math.abs(width / displayAspect - height) <= width / 320f
-                    || (aboveNavigationBar && PhoneDisplay.navigationSeam(width, height, w)))) {
+                    || (aboveNavigationBarNow && PhoneDisplay.navigationSeam(width, height, w)))) {
             // A guest height rounded to an even point can leave a hairline at either edge.
             w = width;
             h = height;
         }
         laidOutSize = hostSize;  // 0 where the rectangle is not made for the host's pictures
         float left = (width - w) / 2, top = (height - h) / 2;
-        int l, t, r, b;
+        int l, t, r, b, previousQ;
         PanelLink target;
         synchronized (lock) {
+            // The zoom the rectangle is made with is the one standing here; where a gesture
+            // moved it since the snapshot above, this layout is not the cached one's to keep.
+            boolean zoomSteady = zoom == zoomNow && zoomX == zoomXNow && zoomY == zoomYNow;
             if (zoom > 1f) {
                 // Larger, about the point the fingers left in the middle; never further than
                 // its own edge, so no side of the view is empty that the panel could fill.
@@ -900,6 +983,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 b = Math.min(height, b);
             }
             // Readers must see the transform and its fitted rectangle together.
+            previousQ = quarterTurns;
             quarterTurns = q;
             target = link;
             screen.set(l, t, r, b);
@@ -908,12 +992,37 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             nativeSizeLayout = nativeSize;
             outline.rewind();
             if (watch) outline.addRoundRect(screen, (r - l) * WATCH_CORNER, (r - l) * WATCH_CORNER, android.graphics.Path.Direction.CW);
+            layoutCached = zoomSteady;
+            if (zoomSteady) {
+                cachedLayoutWidth = width;
+                cachedLayoutHeight = height;
+                cachedQuarterTurns = q;
+                cachedPanelWidth = panelWidthIn;
+                cachedPanelHeight = panelHeightIn;
+                cachedHostSize = hostSize;
+                // The zoom point as this layout left it (bounded to the panel's edge), so
+                // the next call standing there is the same layout, not a new one.
+                cachedZoom = zoom;
+                cachedZoomX = zoomX;
+                cachedZoomY = zoomY;
+                cachedSurfaceWidth = surfaceWidthNow;
+                cachedSurfaceHeight = surfaceHeightNow;
+                cachedExternalWidth = externalWidthNow;
+                cachedExternalHeight = externalHeightNow;
+                cachedExternal = externalNow;
+                cachedWatchPip = watchPip;
+                cachedPixelPerfect = pixelPerfectNow;
+                cachedAboveNavigationBar = aboveNavigationBarNow;
+            }
         }
-        if (target != null) target.setDisplayQuarterTurns(q);
+        // Only a turn is news to the guest's sensors; a new link or connection is told
+        // where it lands (setLink, onConnection), at whatever the turns then are.
+        if (target != null && q != previousQ) target.setDisplayQuarterTurns(q);
         pixelScale = panelWidth > 0 ? (r - l) / (float) panelWidth : 0;
         placeLayer();
         Runnable told = onLayout;
         if (told != null) post(told);
+        return true;
     }
 
     /**
@@ -1022,6 +1131,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     /** Told (on the main thread) when the panel's rectangle changes. */
     void onLayout(Runnable r) {
         onLayout = r;
+        // A listener landing after the rectangle was made is owed a word about it, even
+        // where the next layout's inputs are the same ones (layoutScreen stands still).
+        synchronized (lock) { layoutCached = false; }
     }
 
     // Main thread: the Lock Screen setting's wanted state, and whether the panel's

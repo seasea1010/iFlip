@@ -1125,10 +1125,13 @@ public final class SettingsActivity extends AppCompatActivity {
         indexSetting(R.string.settings_refresh,
                 "refresh hz 120hz 90hz 60hz 30hz pro motion 刷新率 高刷 卡顿 自动 限帧 "
                         + searchTranslations(R.string.settings_refresh_auto,
+                                R.string.settings_refresh_120, R.string.settings_refresh_90,
                                 R.string.settings_refresh_60, R.string.settings_refresh_30),
                 Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
         String refreshTitle = getString(R.string.settings_refresh);
-        for (Gpu.RefreshMode mode : Gpu.RefreshMode.values()) {
+        // Only the rates this screen can reach (plus a saved one it no longer can):
+        // indexing 120 Hz on a 60 Hz panel would promise a choice that is not there.
+        for (Gpu.RefreshMode mode : Gpu.RefreshMode.offered(this)) {
             indexOption(getString(mode.label), Page.DISPLAY, refreshTitle,
                     "refresh display screen hz " + searchTranslations(mode.label)
                             + " " + searchTranslations(mode.detail),
@@ -1752,7 +1755,7 @@ public final class SettingsActivity extends AppCompatActivity {
                 if (rowView.getChildCount() > 1) rowView.getChildAt(1).setVisibility(View.GONE);
             }
         }
-        ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
+        ui.row(rate, getString(R.string.settings_refresh), refreshDetail(refresh),
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
         if (Gpu.cpuChosen(this)) {
@@ -2297,12 +2300,32 @@ public final class SettingsActivity extends AppCompatActivity {
         });
     }
 
+    /**
+     * The refresh row's detail, saying plainly where the chosen rate will not be reached:
+     * CPU rendering holds the guest at 60 Hz, and a saved rate above this screen's own
+     * ceiling is bounded by the screen. The footer under the row says a change applies
+     * at the next boot.
+     */
+    private String refreshDetail(Gpu.RefreshMode refresh) {
+        String detail = getString(refresh.detail);
+        if (refresh.hz > 60 && Gpu.cpuChosen(this))
+            detail = getString(R.string.settings_refresh_detail_cpu, detail);
+        float ceiling = Gpu.panelCeilingRate(this);
+        if (refresh.hz > 0 && ceiling > 0 && refresh.hz > ceiling + 1)
+            detail = getString(R.string.settings_refresh_detail_screen, detail,
+                    Math.round(ceiling));
+        return detail;
+    }
+
     private void chooseRefreshMode(Gpu.RefreshMode current) {
-        Gpu.RefreshMode[] modes = Gpu.RefreshMode.values();
-        String[] labels = new String[modes.length];
-        for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
-        ui.choose(getString(R.string.settings_refresh), labels, current.ordinal(), which -> {
-            modes[which].save(this);
+        // Auto, the high rates this panel reaches (120/90 Hz where it can), 60, 30;
+        // a saved rate this panel no longer reaches stays listed and checked.
+        List<Gpu.RefreshMode> modes = Gpu.RefreshMode.offered(this);
+        String[] labels = new String[modes.size()];
+        for (int i = 0; i < modes.size(); i++) labels[i] = getString(modes.get(i).label);
+        int selected = Math.max(0, modes.indexOf(current));
+        ui.choose(getString(R.string.settings_refresh), labels, selected, which -> {
+            modes.get(which).save(this);
             render();
         });
     }

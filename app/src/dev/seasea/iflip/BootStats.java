@@ -275,4 +275,109 @@ final class BootStats {
     synchronized void home(long now) {
         if (ready < 0) ready = now;
     }
+
+    private boolean homeLineTaken;
+
+    /**
+     * The one line for the log when Home is reached, once per boot: the summary below, or
+     * null before Home and after it has been taken (an activity recreated over a running
+     * guest asks again, and must not log the boot twice).
+     */
+    synchronized String takeHomeLine() {
+        if (ready < 0 || homeLineTaken) return null;
+        homeLineTaken = true;
+        return summaryLine();
+    }
+
+    /**
+     * This boot in one line, for the log at Home and for the shared logs' device.txt:
+     * seconds from the boot's start to launch, panel, first frame and Home, the last
+     * sampled frame rate, and how it draws. A stage not reached is "-".
+     */
+    synchronized String summaryLine() {
+        return "boot stats: launched " + seconds(launched) + ", panel " + seconds(connected)
+                + ", first frame " + seconds(first) + ", home " + seconds(ready)
+                + ", fps " + (fps < 0 ? "-" : Long.toString(fps))
+                + (displayHz > 0 ? " at " + displayHz + " Hz" : "")
+                + ", " + (launched < 0 ? "-" : serviceGpu ? "service GPU" : gpu ? "GPU" : "CPU")
+                + (failed ? ", failed" : "");
+    }
+
+    private String seconds(long stamp) {
+        return stamp < 0 ? "-"
+                : String.format(java.util.Locale.ROOT, "%.1f s", Math.max(0, stamp - start) / 1000.0);
+    }
+
+    /** Whether ikernel.args already carries a value-less flag as an option (not as a value). */
+    static boolean hasFlag(java.util.List<String> args, String flag) {
+        for (int i = 0; i < args.size(); ) {
+            String option = args.get(i);
+            if (!option.startsWith("-") || "--".equals(option)) return false;
+            if (flag.equals(option)) return true;
+            i += optionWidth(option);
+        }
+        return false;
+    }
+
+    /** CPUs named by a sysfs list ("0-3,5" or cpufreq's "0 1 2 3"), or 0 if unreadable. */
+    static int countCpus(String list) {
+        int count = 0;
+        for (String part : list.trim().split("[,\\s]+")) {
+            if (part.isEmpty()) continue;
+            int dash = part.indexOf('-');
+            try {
+                if (dash < 0) {
+                    Integer.parseInt(part);
+                    ++count;
+                } else {
+                    int from = Integer.parseInt(part.substring(0, dash));
+                    int to = Integer.parseInt(part.substring(dash + 1));
+                    if (to < from) return 0;
+                    count += to - from + 1;
+                }
+            } catch (NumberFormatException e) {
+                return 0;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * The performance and efficiency core counts of the CPU's cpufreq policies, each row
+     * {top kHz, CPUs}, or null where they do not describe a heterogeneous CPU: fewer than
+     * two readable policies, one speed within a tenth of the other (a symmetric CPU), or
+     * no core on either side. Efficiency is within a twentieth of the slowest cluster, as
+     * gpu/host/gpu_perf.hpp reads it.
+     */
+    static int[] homeCoresCounts(long[][] policies) {
+        long min = 0, max = 0;
+        int total = 0, valid = 0;
+        for (long[] policy : policies) {
+            if (policy == null || policy.length < 2 || policy[0] <= 0 || policy[1] <= 0) continue;
+            ++valid;
+            total += (int) policy[1];
+            if (min == 0 || policy[0] < min) min = policy[0];
+            if (policy[0] > max) max = policy[0];
+        }
+        if (valid < 2 || max <= min + min / 10) return null;
+        int p = 0;
+        for (long[] policy : policies) {
+            if (policy == null || policy.length < 2 || policy[0] <= 0 || policy[1] <= 0) continue;
+            if (policy[0] > min + min / 20) p += (int) policy[1];
+        }
+        int e = total - p;
+        return p == 0 || e == 0 ? null : new int[] {p, e};
+    }
+
+    /**
+     * Whether --home-cores is worth passing by default: SpringBoard's main thread is pinned
+     * to the performance cores for the first 80 ms after a touch (kernel/home_cores.h), which
+     * matters where there are few of them to contend for — a Flip 2 class 4P+4E and below —
+     * and is left off where performance cores are plentiful. The kernel side still refuses
+     * a pin that would leave fewer than two cores or change nothing.
+     */
+    static boolean homeCoresWanted(long[][] policies) {
+        int[] counts = homeCoresCounts(policies);
+        return counts != null && counts[0] >= 2 && counts[0] <= 4 && counts[1] >= 2;
+    }
 }

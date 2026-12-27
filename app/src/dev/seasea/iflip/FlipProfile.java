@@ -18,15 +18,19 @@ import android.os.Build;
  * - the drawn resolution, PhoneDisplay.SCALE in the "phone-display" preferences,
  *   read at boot (Kernel) — 2, Auto (-1: 3, or 2 under Battery Saver), or 3;
  * - the GPU driver choice, Gpu.DriverMode ("gpu_driver_mode"), set to AUTO so the
- *   boot's own safe order decides. CPU rendering (Gpu.chooseCpu) is never touched:
- *   where the user chose it because the GPU refused, a profile must not undo that;
+ *   boot's own safe order decides -- but only where the user has not explicitly
+ *   chosen a driver (Turnip, PanVK or the system driver): that choice stands
+ *   through a profile, including an automatic step down after a bad boot. CPU
+ *   rendering (Gpu.chooseCpu) is never touched either: where the user chose it
+ *   because the GPU refused, a profile must not undo that;
  * - bridge switches in the "panel" preferences: the camera provider
  *   (CameraLink.ENABLED, read at boot), the guest microphone ("guestMicrophone",
  *   MicLink), the cellular status ("cellular-status", CellularLink) and the Dynamic
  *   Island mode (Kernel.DYNAMIC_ISLAND, read at boot). Stable turns them off.
- *   Balanced and Limit turn the camera back on, but never the microphone or cellular
- *   status: those need a permission the user grants in Settings, and a preference
- *   written behind that grant would read as on while doing nothing.
+ *   Balanced and Limit turn the camera and the Dynamic Island back on (the island
+ *   with Live Activities, without its idle pill), but never the microphone or
+ *   cellular status: those need a permission the user grants in Settings, and a
+ *   preference written behind that grant would read as on while doing nothing.
  *
  * Bridges with no switch are not claimed: Bluetooth follows the guest's own switch
  * (BluetoothLink.supported), location is asked once (LocationLink), and the clipboard
@@ -172,18 +176,23 @@ final class FlipProfile {
             case BALANCED:
                 Gpu.RefreshMode.HZ60.save(c);
                 e.putBoolean(CameraLink.ENABLED, true);
+                e.putString(Kernel.DYNAMIC_ISLAND, "activities");
                 break;
             case LIMIT:
                 // No ceiling: the panel's own rate decides, 120 Hz on a Flip 2.
                 Gpu.RefreshMode.AUTO.save(c);
                 e.putBoolean(CameraLink.ENABLED, true);
+                e.putString(Kernel.DYNAMIC_ISLAND, "activities");
                 break;
         }
         e.apply();
         int quality = mode == Mode.STABLE ? 2 : mode == Mode.BALANCED ? PhoneDisplay.AUTO : 3;
         c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE)
                 .edit().putInt(PhoneDisplay.SCALE, quality).apply();
-        Gpu.DriverMode.AUTO.save(c);
+        // AUTO only where no driver was explicitly chosen: a Turnip/PanVK/system
+        // choice is the user's and a profile (or an automatic step down) must not
+        // silently return them to the boot's safe order.
+        if (Gpu.DriverMode.current(c) == Gpu.DriverMode.AUTO) Gpu.DriverMode.AUTO.save(c);
         SharedPreferences.Editor own = prefs(c).edit()
                 .putBoolean(DECIDED, true).putString(MODE, mode.name());
         if (manual) own.putInt(CONSECUTIVE, 0);
