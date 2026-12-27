@@ -226,7 +226,7 @@
     <string name="settings_download_connections_help">Apple sunucuları her bağlantının hızını sınırladığı için aygıt yazılımının birden fazla bölümü aynı anda indirilir. Ağınız eş zamanlı indirmeleri engelliyor veya yavaşlatıyorsa tek bağlantı kullanın. Daha az bağlantı, işlemci, bellek ve pil kullanımını azaltır ancak indirmeyi yavaşlatabilir. Değişiklik bir sonraki indirmede geçerli olur. Devam eden bir indirme varsa duraklatıp sürdürün.</string>
     <string name="settings_download_connections_one">1 bağlantı</string>
     <string name="settings_download_connections_many">%1$d bağlantı</string>
-    <string name="settings_device_current">şu anda çalışıyor</string>
+    <string name="settings_device_current">şu anda seçili</string>
     <string name="settings_device_switch">%1$s aygıtına geçilsin mi?</string>
     <string name="settings_device_switch_detail">%1$s kapatılır; üzerindekiler kalır. Henüz aygıt yazılımı olmayan bir aygıt önce kendi yazılımını indirir.</string>
     <string name="settings_nav_bar">Android gezinme çubuğu</string>

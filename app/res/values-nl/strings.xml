@@ -229,7 +229,7 @@
     <string name="settings_download_connections_help">De servers van Apple geven elke verbinding slechts een bepaalde snelheid, dus de firmware wordt over meerdere bereiken tegelijk opgehaald. Gebruik één verbinding als het netwerk parallelle downloads blokkeert of vertraagt. Minder verbindingen gebruiken minder CPU, geheugen en batterij, maar kunnen langzamer downloaden. Een wijziging geldt bij de volgende start van een download; als er een loopt, pauzeer en ga door.</string>
     <string name="settings_download_connections_one">1 verbinding</string>
     <string name="settings_download_connections_many">%1$d verbindingen</string>
-    <string name="settings_device_current">draait nu</string>
+    <string name="settings_device_current">nu geselecteerd</string>
     <string name="settings_device_switch">Overschakelen naar %1$s?</string>
     <string name="settings_device_switch_detail">%1$s is uitgeschakeld; wat erop staat blijft behouden. Een apparaat zonder firmware downloadt eerst zijn eigen firmware.</string>
     <string name="settings_nav_bar">Android-navigatiebalk</string>

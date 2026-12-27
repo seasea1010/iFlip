@@ -234,7 +234,7 @@
     <string name="theme_light">라이트 모드</string>
     <string name="theme_dark">다크 모드</string>
     <string name="settings_device">기기</string>
-    <string name="settings_device_current">지금 실행 중</string>
+    <string name="settings_device_current">현재 선택됨</string>
     <string name="settings_device_switch">%1$s(으)로 전환할까요?</string>
     <string name="settings_device_switch_detail">%1$s의 전원을 끕니다. 그 안의 내용은 그대로 남습니다. 펌웨어가 아직 없는 기기는 먼저 펌웨어를 내려받습니다.</string>
     <string name="settings_nav_bar">Android 내비게이션 바</string>

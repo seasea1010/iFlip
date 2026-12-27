@@ -227,7 +227,7 @@
     <string name="settings_download_connections_help">تمنح خوادم Apple كل اتصال سرعة محدودة، لذا تُجلب البرامج الثابتة عبر عدة نطاقات في آنٍ واحد. استخدم اتصالًا واحدًا إذا كانت الشبكة تحظر التنزيلات المتوازية أو تبطئها. الاتصالات الأقل تستهلك قدرًا أقل من المعالج والذاكرة والبطارية، لكن التنزيل قد يكون أبطأ. يُطبَّق التغيير عند بدء التنزيل التالي؛ وإن كان هناك تنزيل جارٍ، فأوقفه مؤقتًا ثم تابعه.</string>
     <string name="settings_download_connections_one">اتصال واحد</string>
     <string name="settings_download_connections_many">عدد الاتصالات: %1$d</string>
-    <string name="settings_device_current">قيد التشغيل الآن</string>
+    <string name="settings_device_current">محدد حاليًا</string>
     <string name="settings_device_switch">التبديل إلى %1$s؟</string>
     <string name="settings_device_switch_detail">سيُطفأ %1$s، ويبقى ما عليه. الجهاز الذي لا يملك برامج ثابتة بعد يُنزّل برامجه أولًا.</string>
     <string name="settings_nav_bar">شريط التنقل في Android</string>

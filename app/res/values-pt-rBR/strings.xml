@@ -221,7 +221,7 @@
     <string name="settings_download_connections_help">Os servidores da Apple dão velocidade limitada a cada conexão, então o firmware é baixado por vários intervalos ao mesmo tempo. Use uma conexão se a rede bloquear ou desacelerar downloads paralelos. Menos conexões usam menos CPU, memória e bateria, mas podem baixar mais devagar. Uma alteração se aplica na próxima vez que um download começar; se um estiver em andamento, pause e continue.</string>
     <string name="settings_download_connections_one">1 conexão</string>
     <string name="settings_download_connections_many">%1$d conexões</string>
-    <string name="settings_device_current">em execução agora</string>
+    <string name="settings_device_current">selecionado agora</string>
     <string name="settings_device_switch">Mudar para %1$s?</string>
     <string name="settings_device_switch_detail">%1$s é desligado; o que está nele permanece. Um dispositivo sem firmware baixa o seu primeiro.</string>
     <string name="settings_nav_bar">Barra de navegação do Android</string>

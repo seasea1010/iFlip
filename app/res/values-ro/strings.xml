@@ -233,7 +233,7 @@
     <string name="settings_download_connections_help">Serverele Apple limitează viteza fiecărei conexiuni, așa că firmware-ul este descărcat în mai multe segmente simultan. Folosește o singură conexiune dacă rețeaua blochează sau încetinește descărcările paralele. Mai puține conexiuni consumă mai puțin CPU, memorie și baterie, dar descărcarea poate fi mai lentă. Modificarea se aplică la următoarea pornire a unei descărcări; dacă una este în curs, întrerupe-o și reia-o.</string>
     <string name="settings_download_connections_one">1 conexiune</string>
     <string name="settings_download_connections_many">%1$d conexiuni</string>
-    <string name="settings_device_current">rulează acum</string>
+    <string name="settings_device_current">selectat acum</string>
     <string name="settings_device_switch">Comuți la %1$s?</string>
     <string name="settings_device_switch_detail">%1$s se oprește; tot ce conține se păstrează. Un dispozitiv care nu are încă firmware își descarcă mai întâi propriul firmware.</string>
     <string name="settings_nav_bar">Bara de navigare Android</string>

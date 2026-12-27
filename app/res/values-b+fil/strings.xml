@@ -228,7 +228,7 @@
     <string name="settings_download_connections_help">Nagbibigay lamang ang mga server ng Apple ng limitadong bilis sa bawat koneksyon, kaya kinukuha ang firmware sa ilang range nang sabay-sabay. Gumamit ng isang koneksyon kung bina-block o pinapabagal ng network ang sabay-sabay na pag-download. Mas kaunting koneksyon ang gumagamit ng mas kaunting CPU, memory at baterya ngunit maaaring mas mabagal mag-download. Magkakabisa ang pagbabago sa susunod na magsimula ng pag-download; kung may tumatakbo, i-pause at ipagpatuloy.</string>
     <string name="settings_download_connections_one">1 koneksyon</string>
     <string name="settings_download_connections_many">%1$d koneksyon</string>
-    <string name="settings_device_current">tumatakbo ngayon</string>
+    <string name="settings_device_current">kasalukuyang pinili</string>
     <string name="settings_device_switch">Lumipat sa %1$s?</string>
     <string name="settings_device_switch_detail">Naka-off ang %1$s; mananatili ang laman nito. Ang device na wala pang firmware ay magda-download muna ng sarili nito.</string>
     <string name="settings_nav_bar">Navigation bar ng Android</string>

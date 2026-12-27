@@ -240,9 +240,11 @@
     <string name="settings_download_connections_help">Apple のサーバーでは接続ごとに速度制限があるため、ファームウェアを複数の範囲に分けて同時にダウンロードします。これは上限で、サーバーやネットワークに制限されているときは自動で接続数を減らし、順調なときは戻します。お使いのネットワークで並列ダウンロードが制限されたり、かえって遅くなったりする場合は、接続数を 1 にしてください。接続数を減らすと CPU やメモリの使用量とバッテリー消費を抑えられますが、時間がかかる場合があります。変更は次のダウンロードから適用されます。ダウンロード中に適用するには、一時停止してから再開してください。</string>
     <string name="settings_download_connections_one">1 接続</string>
     <string name="settings_download_connections_many">%1$d 接続</string>
-    <string name="settings_device_current">現在実行中</string>
+    <string name="settings_device_current">選択中</string>
+    <string name="settings_device_running">実行中</string>
     <string name="settings_device_switch">%1$s に切り替えますか？</string>
     <string name="settings_device_switch_detail">%1$s は電源オフになりますが、内部のデータは保持されます。ファームウェア未導入のデバイスは先にダウンロードを行います。</string>
+    <string name="settings_device_switch_detail_off">%1$s は実行中ではありません。内部のデータは保持されます。ファームウェア未導入のデバイスは先にダウンロードを行います。</string>
     <string name="settings_nav_bar">Android ナビゲーションバー</string>
     <string name="settings_nav_bar_on">画面下に常時表示し、画面下端からの上スワイプが常に iOS に届くようにします</string>
     <string name="settings_nav_bar_off">非表示。画面下端からのスワイプで再表示されることがあります</string>

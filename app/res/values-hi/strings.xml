@@ -233,7 +233,7 @@
     <string name="settings_download_connections_help">Apple के सर्वर प्रत्येक कनेक्शन को सीमित गति देते हैं, इसलिए फ़र्मवेयर एक साथ कई रेंज में प्राप्त किया जाता है। यदि नेटवर्क समानांतर डाउनलोड को ब्लॉक या धीमा करता है तो एक कनेक्शन का उपयोग करें। कम कनेक्शन कम CPU, मेमोरी और बैटरी का उपयोग करते हैं लेकिन डाउनलोड धीमा हो सकता है। बदलाव अगली बार डाउनलोड शुरू होने पर लागू होता है; यदि कोई चल रहा है, तो रोकें और जारी रखें।</string>
     <string name="settings_download_connections_one">1 कनेक्शन</string>
     <string name="settings_download_connections_many">%1$d कनेक्शन</string>
-    <string name="settings_device_current">अभी चल रहा है</string>
+    <string name="settings_device_current">वर्तमान में चयनित</string>
     <string name="settings_device_switch">%1$s पर स्विच करें?</string>
     <string name="settings_device_switch_detail">%1$s बंद है; उस पर जो कुछ है वह सुरक्षित रहता है। जिस डिवाइस में अभी तक फ़र्मवेयर नहीं है वह पहले अपना डाउनलोड करता है।</string>
     <string name="settings_nav_bar">Android नेविगेशन बार</string>

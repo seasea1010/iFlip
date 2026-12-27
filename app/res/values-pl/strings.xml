@@ -231,7 +231,7 @@
     <string name="settings_download_connections_help">Serwery Apple ograniczają prędkość pojedynczego połączenia, dlatego oprogramowanie układowe pobierane jest w kilku zakresach jednocześnie. Użyj jednego połączenia, jeśli sieć blokuje lub spowalnia równoległe pobieranie. Mniejsza liczba połączeń zużywa mniej CPU, pamięci i baterii, ale pobieranie może być wolniejsze. Zmiana obowiązuje przy następnym uruchomieniu pobierania; jeśli pobieranie trwa, wstrzymaj je i wznów.</string>
     <string name="settings_download_connections_one">1 połączenie</string>
     <string name="settings_download_connections_many">%1$d połączeń</string>
-    <string name="settings_device_current">działa teraz</string>
+    <string name="settings_device_current">obecnie wybrany</string>
     <string name="settings_device_switch">Przełączyć na %1$s?</string>
     <string name="settings_device_switch_detail">%1$s jest wyłączony; wszystko na nim pozostaje. Urządzenie bez oprogramowania układowego najpierw pobierze własne.</string>
     <string name="settings_nav_bar">Pasek nawigacji Androida</string>

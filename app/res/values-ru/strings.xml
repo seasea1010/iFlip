@@ -209,7 +209,7 @@
     <string name="settings_download_connections_help">Серверы Apple дают каждому соединению ограниченную скорость, поэтому прошивка загружается несколькими диапазонами одновременно. Используйте одно соединение, если сеть блокирует или замедляет параллельные загрузки. Меньше соединений — меньше нагрузка на CPU, память и батарею, но загрузка может быть медленнее. Изменение применяется при следующем запуске загрузки; если она запущена, приостановите и продолжите.</string>
     <string name="settings_download_connections_one">1 соединение</string>
     <string name="settings_download_connections_many">Соединений: %1$d</string>
-    <string name="settings_device_current">работает сейчас</string>
+    <string name="settings_device_current">выбрано сейчас</string>
     <string name="settings_device_switch">Переключиться на %1$s?</string>
     <string name="settings_device_switch_detail">%1$s выключится; все данные сохранятся. Устройство без прошивки сначала загрузит свою.</string>
     <string name="settings_nav_bar">Панель навигации Android</string>

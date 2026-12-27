@@ -227,7 +227,7 @@
     <string name="settings_download_connections_help">Apple-এর সার্ভার প্রতিটি সংযোগে সীমিত গতি দেয়, তাই ফার্মওয়্যার একসাথে কয়েকটি রেঞ্জে ডাউনলোড করা হয়। নেটওয়ার্ক সমান্তরাল ডাউনলোড ব্লক বা ধীর করলে একটি সংযোগ ব্যবহার করুন। কম সংযোগে CPU, মেমোরি ও ব্যাটারি কম খরচ হয় তবে ডাউনলোড ধীরে হতে পারে। পরিবর্তন পরবর্তী ডাউনলোড শুরুর সময় প্রযোজ্য হবে; কোনোটি চলতে থাকলে বিরতি দিয়ে আবার চালিয়ে যান।</string>
     <string name="settings_download_connections_one">1টি সংযোগ</string>
     <string name="settings_download_connections_many">%1$dটি সংযোগ</string>
-    <string name="settings_device_current">এখন চলছে</string>
+    <string name="settings_device_current">বর্তমানে নির্বাচিত</string>
     <string name="settings_device_switch">%1$s-এ পরিবর্তন করবেন?</string>
     <string name="settings_device_switch_detail">%1$s বন্ধ আছে; এতে যা আছে তা সংরক্ষিত থাকবে। যে ডিভাইসে এখনও ফার্মওয়্যার নেই, সেটি প্রথমে নিজেরটি ডাউনলোড করবে।</string>
     <string name="settings_nav_bar">Android নেভিগেশন বার</string>

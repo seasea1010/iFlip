@@ -233,7 +233,7 @@
     <string name="settings_download_connections_help">Servery Apple dávají každému připojení omezenou rychlost, takže se firmware stahuje přes několik rozsahů najednou. Použijte jedno připojení, pokud síť blokuje nebo zpomaluje paralelní stahování. Méně připojení spotřebuje méně CPU, paměti a baterie, ale stahování může být pomalejší. Změna se projeví při příštím zahájení stahování; pokud jedno běží, pozastavte jej a pokračujte.</string>
     <string name="settings_download_connections_one">1 připojení</string>
     <string name="settings_download_connections_many">%1$d připojení</string>
-    <string name="settings_device_current">nyní běží</string>
+    <string name="settings_device_current">právě vybráno</string>
     <string name="settings_device_switch">Přepnout na %1$s?</string>
     <string name="settings_device_switch_detail">%1$s je vypnuto; vše, co je na něm, zůstane. Zařízení bez firmwaru nejprve stáhne vlastní.</string>
     <string name="settings_nav_bar">Navigační lišta Androidu</string>

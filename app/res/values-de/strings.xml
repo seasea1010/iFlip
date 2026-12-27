@@ -228,7 +228,7 @@
     <string name="settings_download_connections_help">Apples Server geben jeder Verbindung nur eine begrenzte Geschwindigkeit, daher wird die Firmware über mehrere Bereiche gleichzeitig geladen. Verwende eine Verbindung, wenn das Netzwerk parallele Downloads blockiert oder bremst. Weniger Verbindungen brauchen weniger CPU, Speicher und Akku, laden aber möglicherweise langsamer. Eine Änderung gilt beim nächsten Downloadstart; läuft gerade einer, pausiere und setze fort.</string>
     <string name="settings_download_connections_one">1 Verbindung</string>
     <string name="settings_download_connections_many">%1$d Verbindungen</string>
-    <string name="settings_device_current">läuft gerade</string>
+    <string name="settings_device_current">aktuell ausgewählt</string>
     <string name="settings_device_switch">Zu %1$s wechseln?</string>
     <string name="settings_device_switch_detail">%1$s ist ausgeschaltet; was darauf ist, bleibt erhalten. Ein Gerät ohne Firmware lädt zuerst seine eigene herunter.</string>
     <string name="settings_nav_bar">Android-Navigationsleiste</string>

@@ -233,7 +233,7 @@
     <string name="settings_download_connections_help">Server Apple membatasi kecepatan tiap koneksi, sehingga firmware diunduh dalam beberapa bagian sekaligus. Gunakan satu koneksi jika jaringan memblokir atau memperlambat unduhan paralel. Makin sedikit koneksi, makin hemat CPU, memori, dan baterai, tetapi unduhan bisa lebih lambat. Perubahan berlaku saat unduhan berikutnya dimulai; jika unduhan sedang berjalan, jeda lalu lanjutkan.</string>
     <string name="settings_download_connections_one">1 koneksi</string>
     <string name="settings_download_connections_many">%1$d koneksi</string>
-    <string name="settings_device_current">sedang berjalan</string>
+    <string name="settings_device_current">dipilih saat ini</string>
     <string name="settings_device_switch">Beralih ke %1$s?</string>
     <string name="settings_device_switch_detail">%1$s akan dimatikan; data di dalamnya tetap tersimpan. Perangkat yang belum memiliki firmware akan mengunduh firmware-nya terlebih dahulu.</string>
     <string name="settings_nav_bar">Bilah navigasi Android</string>

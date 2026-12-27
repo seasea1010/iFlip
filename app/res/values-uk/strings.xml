@@ -233,7 +233,7 @@
     <string name="settings_download_connections_help">Сервери Apple обмежують швидкість кожного підключення, тому прошивка завантажується кількома потоками одночасно. Використовуйте одне підключення, якщо мережа блокує або сповільнює паралельні завантаження. Менша кількість підключень споживає менше CPU, пам’яті й батареї, але завантаження може бути повільнішим. Зміна застосовується під час наступного запуску завантаження; якщо воно вже триває, призупиніть і продовжте.</string>
     <string name="settings_download_connections_one">1 підключення</string>
     <string name="settings_download_connections_many">%1$d підключень</string>
-    <string name="settings_device_current">зараз працює</string>
+    <string name="settings_device_current">вибрано зараз</string>
     <string name="settings_device_switch">Перемкнутися на %1$s?</string>
     <string name="settings_device_switch_detail">%1$s буде вимкнено; усе на ньому збережеться. Пристрій без прошивки спочатку завантажить свою.</string>
     <string name="settings_nav_bar">Панель навігації Android</string>

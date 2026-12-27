@@ -213,7 +213,7 @@
     <string name="settings_cat_support">反饋與診斷</string>
     <string name="settings_cat_about">關於與更新</string>
     <string name="settings_advanced">進階</string>
-    <string name="settings_device_current">當前執行</string>
+    <string name="settings_device_current">目前選取</string>
     <string name="settings_device_switch">切換到 %1$s？</string>
     <string name="settings_device_switch_detail">%1$s 會關機，裡面的資料保留。還沒有韌體的裝置會先下載自己的韌體。</string>
     <string name="settings_nav_bar">安卓導航欄</string>

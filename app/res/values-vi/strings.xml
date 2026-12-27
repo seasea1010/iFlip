@@ -226,7 +226,7 @@
     <string name="settings_download_connections_help">Máy chủ Apple giới hạn tốc độ từng kết nối nên firmware được tải song song nhiều phần. Hãy chọn 1 kết nối nếu mạng chặn hoặc làm chậm tải song song. Ít kết nối hơn tốn ít CPU, RAM và pin hơn nhưng có thể tải chậm hơn. Thay đổi áp dụng cho lần tải tiếp theo; nếu đang tải, hãy tạm dừng rồi tiếp tục.</string>
     <string name="settings_download_connections_one">1 kết nối</string>
     <string name="settings_download_connections_many">%1$d kết nối</string>
-    <string name="settings_device_current">đang chạy</string>
+    <string name="settings_device_current">đang được chọn</string>
     <string name="settings_device_switch">Chuyển sang %1$s?</string>
     <string name="settings_device_switch_detail">%1$s sẽ được tắt nguồn; dữ liệu trên đó vẫn được giữ nguyên. Thiết bị chưa có firmware sẽ tải firmware trước.</string>
     <string name="settings_nav_bar">Thanh điều hướng Android</string>

@@ -92,6 +92,8 @@ public final class SettingsActivity extends AppCompatActivity {
     private static final String LAN = android.Manifest.permission.ACCESS_LOCAL_NETWORK;
     private TextView lanDetail, locationDetail;
     private GuestMemoryLimitControl memoryLimit;  // the Device page's, while it is shown
+    private TextView deviceCurrentDetail;  // the selected device's detail line, while shown
+    private String deviceCurrentBase;  // its text before any "running" suffix
     private DisplayManager displayManager;
     private android.content.SharedPreferences panelPrefs;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener panelPrefListener =
@@ -1461,13 +1463,21 @@ public final class SettingsActivity extends AppCompatActivity {
      */
     private void refreshMemoryLimitRunning() {
         final GuestMemoryLimitControl control = memoryLimit;
-        if (control == null) return;
+        final TextView currentDetail = deviceCurrentDetail;
+        final String currentBase = deviceCurrentBase;
+        if (control == null && currentDetail == null) return;
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {
             boolean running = Kernel.isRunning(app);
             runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed() && memoryLimit == control)
-                    control.refresh(running);
+                if (isFinishing() || isDestroyed()) return;
+                if (control != null && memoryLimit == control) control.refresh(running);
+                // "Selected" is what the row says on its own; "running" is added
+                // only when a guest really is running.
+                if (currentDetail != null && deviceCurrentDetail == currentDetail)
+                    currentDetail.setText(running
+                            ? currentBase + " · " + getString(R.string.settings_device_running)
+                            : currentBase);
             });
         }, "settings-memory-running").start();
     }
@@ -1476,10 +1486,16 @@ public final class SettingsActivity extends AppCompatActivity {
         title.setText(R.string.settings_device);
         Device current = Device.current(this);
         LinearLayout g = group(null);
+        deviceCurrentDetail = null;
+        deviceCurrentBase = null;
         for (Device d : Device.listed()) {
             boolean now = d == current;
             String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "");
-            row(g, d.name, detail, v -> { if (!now) switchTo(d); });
+            TextView detailView = row(g, d.name, detail, v -> { if (!now) switchTo(d); });
+            if (now) {
+                deviceCurrentDetail = detailView;
+                deviceCurrentBase = detail;
+            }
         }
         if ((current == Device.PHONE && current.installed(this)) || current == Device.WATCH) g = group(null);
         if (current == Device.PHONE && current.installed(this))
@@ -2500,10 +2516,26 @@ public final class SettingsActivity extends AppCompatActivity {
             android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
             return;
         }
+        // Selected is not running: only a guest that really is running is
+        // powered off by the switch, so ask the kernel off the main thread.
+        final android.content.Context app0 = getApplicationContext();
+        new Thread(() -> {
+            boolean running = Kernel.isRunning(app0);
+            boolean companion = Kernel.companionRunning(app0);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                showSwitchTo(d, running, companion);
+            });
+        }, "settings-switch-running").start();
+    }
+
+    private void showSwitchTo(Device d, boolean running, boolean companion) {
         Dialogs.builder(this)
                 .setTitle(getString(R.string.settings_device_switch, d.name))
-                .setMessage(Kernel.companionRunning(this) ? getString(R.string.companion_switch)
-                        : getString(R.string.settings_device_switch_detail, Device.current(this).name))
+                .setMessage(companion ? getString(R.string.companion_switch)
+                        : getString(running ? R.string.settings_device_switch_detail
+                                        : R.string.settings_device_switch_detail_off,
+                                Device.current(this).name))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     final android.content.Context app = getApplicationContext();
@@ -2554,11 +2586,22 @@ public final class SettingsActivity extends AppCompatActivity {
     }
 
     private void confirmDelete(Device d) {
-        boolean now = d == Device.current(this);
+        // The selected device is not necessarily running: the powered-off
+        // note belongs only to a guest that really is running.
+        final android.content.Context app0 = getApplicationContext();
+        new Thread(() -> {
+            boolean running = d == Device.current(app0) && Kernel.isRunning(app0);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) showConfirmDelete(d, running);
+            });
+        }, "settings-delete-running").start();
+    }
+
+    private void showConfirmDelete(Device d, boolean running) {
         Dialogs.danger(Dialogs.builder(this)
                 .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
                 .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name)
-                        + (now ? "\n\n" + getString(R.string.settings_delete_system_running, d.name) : ""))
+                        + (running ? "\n\n" + getString(R.string.settings_delete_system_running, d.name) : ""))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.settings_delete_system_delete, (dialog, which) -> {
                     if (DownloadService.running() || deleting) return;

@@ -233,7 +233,7 @@
     <string name="settings_download_connections_help">Pelayan Apple hanya memberikan kelajuan tertentu bagi setiap sambungan, jadi perisian tegar diambil melalui beberapa julat serentak. Gunakan satu sambungan jika rangkaian menyekat atau memperlahankan muat turun selari. Lebih sedikit sambungan menggunakan kurang CPU, memori dan bateri tetapi mungkin memuat turun lebih perlahan. Perubahan berkuat kuasa apabila muat turun seterusnya bermula; jika ada yang sedang berjalan, jeda dan teruskan.</string>
     <string name="settings_download_connections_one">1 sambungan</string>
     <string name="settings_download_connections_many">%1$d sambungan</string>
-    <string name="settings_device_current">sedang berjalan</string>
+    <string name="settings_device_current">dipilih sekarang</string>
     <string name="settings_device_switch">Tukar kepada %1$s?</string>
     <string name="settings_device_switch_detail">%1$s dimatikan; apa yang ada padanya tetap disimpan. Peranti yang belum mempunyai perisian tegar akan memuat turunnya sendiri dahulu.</string>
     <string name="settings_nav_bar">Bar navigasi Android</string>

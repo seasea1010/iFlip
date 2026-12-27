@@ -233,7 +233,7 @@
     <string name="settings_download_connections_help">เซิร์ฟเวอร์ของ Apple จำกัดความเร็วต่อการเชื่อมต่อ ดังนั้นเฟิร์มแวร์จึงถูกดึงข้อมูลหลายช่วงพร้อมกัน ใช้การเชื่อมต่อเดียวหากเครือข่ายบล็อกหรือลดความเร็วการดาวน์โหลดแบบขนาน การเชื่อมต่อที่น้อยลงใช้ CPU หน่วยความจำ และแบตเตอรี่น้อยลง แต่อาจดาวน์โหลดช้าลง การเปลี่ยนแปลงจะมีผลเมื่อเริ่มดาวน์โหลดครั้งถัดไป หากกำลังดาวน์โหลดอยู่ ให้หยุดชั่วคราวแล้วดำเนินการต่อ</string>
     <string name="settings_download_connections_one">1 การเชื่อมต่อ</string>
     <string name="settings_download_connections_many">%1$d การเชื่อมต่อ</string>
-    <string name="settings_device_current">กำลังทำงานอยู่</string>
+    <string name="settings_device_current">เลือกอยู่ตอนนี้</string>
     <string name="settings_device_switch">สลับไปที่ %1$s หรือไม่</string>
     <string name="settings_device_switch_detail">%1$s ถูกปิดเครื่องอยู่ ข้อมูลภายในจะยังคงอยู่ อุปกรณ์ที่ยังไม่มีเฟิร์มแวร์จะดาวน์โหลดของตัวเองก่อน</string>
     <string name="settings_nav_bar">แถบนำทาง Android</string>
