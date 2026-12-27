@@ -302,8 +302,27 @@ func (w *otaWriter) entry(a *aaReader, e *aaEntry) error {
 		}
 		if n := e.size("DAT"); n > 0 {
 			r, _, err := a.Blob("DAT")
-			if err == nil {
-				_, err = io.CopyBuffer(out, r, w.buf[:])
+			skipped := false
+			var off int64
+			for err == nil && off < int64(n) {
+				var got int
+				got, err = r.Read(w.buf[:min(int64(len(w.buf)), int64(n)-off)])
+				if got > 0 {
+					var skip bool
+					skip, err = writeSparseAt(out, w.buf[:got], off)
+					skipped = skipped || skip
+					off += int64(got)
+				}
+				if err == io.EOF {
+					if off < int64(n) {
+						err = io.ErrUnexpectedEOF
+					} else {
+						err = nil
+					}
+				}
+			}
+			if err == nil && skipped {
+				err = out.Truncate(int64(n))
 			}
 			if err != nil {
 				out.Close()

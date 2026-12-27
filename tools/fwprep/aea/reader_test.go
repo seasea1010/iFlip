@@ -10,6 +10,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"golang.org/x/crypto/hkdf"
@@ -102,5 +103,39 @@ func TestReaderDoesNotCacheErrors(t *testing.T) {
 	}
 	if n, err := r.ReadAt(dst, 0); n != len(want) || err != nil || !bytes.Equal(dst, want) {
 		t.Fatalf("retry: got %d bytes, %v", n, err)
+	}
+}
+
+// A file-sized read decrypts the next segment ahead of the reader, and a
+// prefetched segment that fails its checks still errors the read that
+// reaches it.
+func TestReaderPrefetch(t *testing.T) {
+	r, want := testReader(t)
+	r.capacity = 4
+	r.cache, _ = simplelru.NewLRU[int, *pending](4, nil)
+	r.prefetch = make(chan struct{}, 4)
+	dst := make([]byte, 128<<10)
+	if n, err := r.ReadAt(dst, 0); n != len(want) || err != io.EOF || !bytes.Equal(dst[:n], want) {
+		t.Fatalf("read: got %d bytes, %v", n, err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		r.mu.Lock()
+		cached := r.cache.Contains(1)
+		r.mu.Unlock()
+		if cached {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the next segment was not prefetched")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	r2, _ := testReader(t)
+	r2.prefetch = make(chan struct{}, 4)
+	r2.segments[1].mac[0] ^= 1
+	if n, err := r2.ReadAt(dst, 0); err == nil || n != int(r2.root.SegmentSize) {
+		t.Fatalf("corrupt prefetched segment: got %d bytes, %v", n, err)
 	}
 }

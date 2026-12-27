@@ -10,7 +10,7 @@
     <string name="home_status_not_setup">Not set up yet</string>
     <string name="home_status_not_setup_detail">The setup guide checks this device and downloads the firmware. Nothing starts until you ask it to.</string>
     <string name="home_status_downloading">Downloading</string>
-    <string name="home_status_downloading_detail">The firmware is being downloaded or prepared. The setup guide shows the progress.</string>
+    <string name="home_status_downloading_detail">The firmware is being downloaded or prepared in the background. Leaving this screen does not stop it.</string>
     <string name="home_status_ready">Ready to start</string>
     <string name="home_status_ready_detail">%1$s is installed and not running.</string>
     <string name="home_status_running">Running</string>

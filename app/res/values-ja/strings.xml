@@ -99,6 +99,9 @@
     <string name="firmware_metered">従量制接続（モバイルデータ通信など）です。ダウンロードサイズは %1$s です。</string>
     <string name="firmware_download">ダウンロード</string>
     <string name="firmware_pause">一時停止</string>
+    <string name="firmware_pausing">一時停止しています…</string>
+    <string name="firmware_back_home">ホームへ戻る</string>
+    <string name="firmware_background_note">ダウンロードはバックグラウンドで続きます。このガイドを離れても止まりません。進み具合と一時停止・再開は、ホーム画面と通知で確認できます。</string>
     <string name="firmware_resume">再開</string>
     <string name="firmware_progress">%1$s / %2$s</string>
     <string name="firmware_speed">%1$s/秒 · 残り約 %2$s</string>

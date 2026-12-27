@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -497,5 +498,147 @@ func TestExtractAPFSSafety(t *testing.T) {
 	}
 	if err := makeExtractor().file(negVol, make([]byte, 64), 1, filepath.Join(t.TempDir(), "neg")); err == nil {
 		t.Fatal("expected error for negative APFS file size")
+	}
+}
+
+// A large file is written range by range with helpers, and its zero spans
+// are left as holes, without changing a byte or the progress count.
+func TestExtractLargeSparseFile(t *testing.T) {
+	root := t.TempDir()
+	size := int64(rangeThreshold + rangeSize + 12345)
+	data := make([]byte, size)
+	for i := range data[:100000] {
+		data[i] = byte(i)
+	}
+	copy(data[rangeSize*2:], []byte("middle"))
+	copy(data[size-20000:], bytes.Repeat([]byte{0x5a}, 10000))
+	// The last 10000 bytes stay zero: the file must still end at its size.
+	v := testVolume{files: map[uint64]*apfs.File{
+		1: {Mode: 0o644, ReaderAt: bytes.NewReader(data), Size: size},
+	}}
+	e := &extractor{
+		jobs:       make(chan fileJob, 1),
+		first:      map[uint64]*fileTarget{},
+		openReader: func() (volumeReader, error) { return v, nil },
+		sem:        make(chan struct{}, workers),
+	}
+	path := filepath.Join(root, "large")
+	first := &fileTarget{path: path}
+	if err := e.unpack(v, make([]byte, 1<<20), fileJob{id: 1, path: path, rel: "large", first: first}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("the ranged, holed file differs from the volume's")
+	}
+	if e.files.Load() != 1 || e.bytes.Load() != size {
+		t.Fatalf("progress: %d files, %d bytes, want 1 and %d", e.files.Load(), e.bytes.Load(), size)
+	}
+	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		// The second range is all zero but for "middle" at its start, so a
+		// hole must begin shortly after it.
+		hole, err := unix.Seek(int(f.Fd()), rangeSize*2+4096, unix.SEEK_HOLE)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hole > rangeSize*2+8192 {
+			t.Fatalf("no hole in the zero span: SEEK_HOLE found %d", hole)
+		}
+	}
+}
+
+// The walkers share a tree of many directories: every file, link and empty
+// directory arrives exactly once, and hard links still share one write.
+func TestExtractParallelWalk(t *testing.T) {
+	root := t.TempDir()
+	const dirs, files = 40, 20
+	v := testVolume{
+		dirs:  map[uint64][]apfs.Entry{},
+		files: map[uint64]*apfs.File{},
+		links: map[uint64]string{},
+	}
+	var nextID uint64 = 2
+	shared := nextID
+	nextID++
+	v.files[shared] = &apfs.File{Mode: 0o644, ReaderAt: strings.NewReader("shared"), Size: 6}
+	for d := range dirs {
+		dirID := nextID
+		nextID++
+		v.files[dirID] = &apfs.File{Mode: os.ModeDir | 0o755}
+		v.dirs[1] = append(v.dirs[1], apfs.Entry{ID: dirID, Name: string(rune('a'+d%26)) + string(rune('0'+d/26)), Type: uint16(types.DT_DIR)})
+		for f := range files {
+			id := nextID
+			nextID++
+			body := strings.Repeat(string(rune('a'+f%26)), f+1)
+			v.files[id] = &apfs.File{Mode: 0o644, ReaderAt: strings.NewReader(body), Size: int64(len(body))}
+			v.dirs[dirID] = append(v.dirs[dirID], apfs.Entry{ID: id, Name: "f" + string(rune('a'+f)), Type: uint16(types.DT_REG)})
+		}
+		emptyID := nextID
+		nextID++
+		v.files[emptyID] = &apfs.File{Mode: os.ModeDir | 0o755}
+		linkID := nextID
+		nextID++
+		v.links[linkID] = "fa"
+		v.dirs[dirID] = append(v.dirs[dirID],
+			apfs.Entry{ID: emptyID, Name: "empty", Type: uint16(types.DT_DIR)},
+			apfs.Entry{ID: linkID, Name: "link", Type: uint16(types.DT_LNK)},
+			apfs.Entry{ID: shared, Name: "shared", Type: uint16(types.DT_REG)})
+	}
+	e := &extractor{
+		jobs:       make(chan fileJob, 4096),
+		first:      map[uint64]*fileTarget{},
+		openReader: func() (volumeReader, error) { return v, nil },
+		sem:        make(chan struct{}, workers),
+	}
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for job := range e.jobs {
+				e.sem <- struct{}{}
+				err := e.unpack(v, make([]byte, 64), job)
+				<-e.sem
+				if err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	if err := e.dir(v, 1, root, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	close(e.jobs)
+	wg.Wait()
+	if err := e.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.files.Load(), int64(dirs*files+1); got != want {
+		t.Fatalf("files: got %d, want %d", got, want)
+	}
+	var firstShared os.FileInfo
+	for d := range dirs {
+		dir := filepath.Join(root, string(rune('a'+d%26))+string(rune('0'+d/26)))
+		if b, err := os.ReadFile(filepath.Join(dir, "link")); err != nil || string(b) != "a" {
+			t.Fatalf("%s/link: %q, %v", dir, b, err)
+		}
+		if info, err := os.Stat(filepath.Join(dir, "empty")); err != nil || !info.IsDir() {
+			t.Fatalf("%s/empty: %v, %v", dir, info, err)
+		}
+		info, err := os.Stat(filepath.Join(dir, "shared"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if firstShared == nil {
+			firstShared = info
+		} else if !os.SameFile(firstShared, info) {
+			t.Fatalf("%s/shared is not a hard link to the first", dir)
+		}
 	}
 }

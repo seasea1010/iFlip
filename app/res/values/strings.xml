@@ -100,6 +100,9 @@
     <string name="firmware_metered">This is a metered connection (mobile data?). The download is %1$s.</string>
     <string name="firmware_download">Download</string>
     <string name="firmware_pause">Pause</string>
+    <string name="firmware_pausing">Pausing…</string>
+    <string name="firmware_back_home">Back to home</string>
+    <string name="firmware_background_note">The download continues in the background. You can leave this guide; its progress and pause/resume are on the home screen and in the notification.</string>
     <string name="firmware_resume">Continue</string>
     <string name="firmware_progress">%1$s of %2$s</string>
     <string name="firmware_speed">%1$s/s · about %2$s left</string>

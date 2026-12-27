@@ -13,9 +13,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -44,7 +41,10 @@ import java.util.Locale;
  * first start is like. HomeActivity and MainActivity open it while Setup.needed says
  * so, and finishing it returns to HomeActivity: the guest starts from there, not from
  * here. Opened again later it walks the same steps, the memory limit included, so the
- * choice can be revisited here as well as on the home screen and in Settings.
+ * choice can be revisited here as well as on the home screen and in Settings. A download
+ * or install under way does not hold the user here: Back walks the steps and the home
+ * button leaves for HomeActivity while DownloadService goes on in the background, and
+ * coming back to the firmware step shows the progress as it then stands.
  */
 public final class SetupActivity extends AppCompatActivity {
     private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, MEMORY, FIRMWARE, FIRST_BOOT }
@@ -62,7 +62,7 @@ public final class SetupActivity extends AppCompatActivity {
     private TextView stepLabel, title;
     private LinearLayout body;
     private ScrollView scroll;
-    private Button back, next;
+    private Button back, home, next;
 
     // A new guide after a failed boot must not reuse an earlier guide's verdict.
     private Gpu.Probe gpu;
@@ -77,6 +77,8 @@ public final class SetupActivity extends AppCompatActivity {
     private TextView progressText, progressDetail;
     private String firmwareShape;
     private boolean shownCleaning, shownStaging;
+    /** Whether the home button is shown for a download or install under way (tick keeps it current). */
+    private boolean shownRunning;
     /** A device chosen on the welcome step is being made the app's (Kernel.switchTo takes a moment). */
     private boolean switching;
     /** 向导页同样使用粘性全屏；null 仅在 attach 前。 */
@@ -127,6 +129,16 @@ public final class SetupActivity extends AppCompatActivity {
         flat(back);
         bar.addView(back);
         bar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        // The way out while a download or install runs in the background
+        // (render shows it only then): to the home screen, which shows the
+        // same progress and the pause/resume entry. The work is
+        // DownloadService's, so leaving stops nothing.
+        home = new Button(this);
+        home.setText(R.string.firmware_back_home);
+        home.setOnClickListener(v -> goHome());
+        flat(home);
+        home.setVisibility(View.GONE);
+        bar.addView(home);
         next = new Button(this);
         primary(next);
         bar.addView(next);
@@ -135,15 +147,17 @@ public final class SetupActivity extends AppCompatActivity {
         // 下载 / 初始化向导也隐藏状态栏与导航栏；root 自身的内边距会叠加刘海安全区。
         immersive = ImmersiveMode.attach(this, root);
         // System back walks the guide backwards, as the Back button does; only
-        // the first step leaves. A dialog open over the guide takes back first
+        // the first step leaves. A download or install under way is no bar to
+        // either: it runs in DownloadService, behind whichever step or screen
+        // the user is on. A dialog open over the guide takes back first
         // (it cancels), so this is not reached while one is showing.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
                 if (steps().indexOf(step) <= 0) finish();
-                else if (!shownCleaning && !DownloadService.running()) goBack();
-                // While a download or a cleanup runs the Back button stands
-                // disabled too: back does nothing rather than leave mid-work.
+                else if (!shownCleaning) goBack();
+                // While a cleanup runs the Back button stands disabled too:
+                // back does nothing rather than leave mid-work.
             }
         });
 
@@ -157,8 +171,28 @@ public final class SetupActivity extends AppCompatActivity {
         else if (DownloadService.running() || getIntent().getBooleanExtra(FIRMWARE_STEP, false)) step = Step.FIRMWARE;
         else if (Kernel.hasFirmware(this) && Setup.phantom(this) == Setup.Phantom.ON) step = Step.BACKGROUND;
         else if (bootRefused()) step = Step.GPU;
+        else if (!Kernel.hasFirmware(this) && downloadStands()) step = Step.FIRMWARE;
+        else if (Kernel.hasFirmware(this) && Setup.needed(this)) step = Step.FIRST_BOOT;
         else if (Setup.needsMacGuide(this)) step = Step.FIRST_BOOT;
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // Brought to the front again (the download notification) while a
+        // download or install runs: the
+        // firmware step, at the progress as it now stands, rather than
+        // whichever step was left open. A guide opened for the GPU step
+        // after a refused boot keeps that step.
+        if (DownloadService.running() && !DownloadService.cleaning()
+                && !intent.getBooleanExtra(GPU_STEP, false) && step != Step.FIRMWARE) {
+            if (memoryLimit != null) memoryLimit.commitPending();
+            step = Step.FIRMWARE;
+            render();
+            scroll.scrollTo(0, 0);
+        }
     }
 
     @Override
@@ -205,12 +239,19 @@ public final class SetupActivity extends AppCompatActivity {
         @Override
         public void run() {
             if (shownCleaning != DownloadService.cleaning()
-                    || (!shownCleaning && DownloadService.running() && step != Step.FIRMWARE)
                     || (!shownCleaning && step == Step.DEVICE && shownStaging != hasStaging())) {
                 render();
             } else if (step == Step.FIRMWARE && !shownCleaning) {
                 if (!firmwareShape().equals(firmwareShape)) render();
                 else updateProgress();
+            } else if (shownRunning != DownloadService.running()) {
+                // A download started or ended beside another step: only the
+                // home button follows it. The step itself is not rebuilt —
+                // a typed memory figure on it, say, is not lost — and
+                // walking forward reaches the firmware step as it then
+                // stands (installed, paused or failed).
+                shownRunning = DownloadService.running();
+                home.setVisibility(shownRunning && !shownCleaning ? View.VISIBLE : View.GONE);
             } else if (step == Step.BACKGROUND && ++ticks % 2 == 0) {
                 // Lifted with ADB, or a step done beside the app (split screen), while the page
                 // is open: it says so without a round trip.
@@ -236,6 +277,21 @@ public final class SetupActivity extends AppCompatActivity {
         if (at > 0) go(steps.get(at - 1));
     }
 
+    /**
+     * Leaves the guide for the home screen, a download or install under way
+     * left running in DownloadService: the home screen shows its progress
+     * and the pause/resume entry, and opening the guide again lands on the
+     * firmware step at the progress as it then stands. A typed memory
+     * figure is confirmed on the way out, as leaving that step confirms it.
+     */
+    private void goHome() {
+        if (memoryLimit != null) memoryLimit.commitPending();
+        startActivity(new Intent(this, HomeActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
+    }
+
     private void go(Step s) {
         // Leaving the memory step confirms a typed entry first: tapping Next or Back
         // is the user saying the figure stands, and it must not be lost to the move.
@@ -251,7 +307,11 @@ public final class SetupActivity extends AppCompatActivity {
         memoryLimit = null;
         // 解包已经占用空间，返回向导时直接显示进度，不再要求第二份安装空间。
         shownCleaning = DownloadService.cleaning();
-        if (DownloadService.running() && !shownCleaning) step = Step.FIRMWARE;
+        // A download or install under way does not pin the guide to the
+        // firmware step: the user may walk the steps or leave for the home
+        // screen while it runs behind them. Only a guide freshly opened
+        // (onCreate, onNewIntent) lands on the firmware step for it.
+        shownRunning = DownloadService.running();
         // No firmware is fetched for a device iOS would not start on: a guide opened at the
         // firmware's step (Settings, after a system is deleted) has the GPU answer first,
         // and comes back here where it can draw.
@@ -265,7 +325,8 @@ public final class SetupActivity extends AppCompatActivity {
         stepLabel.setText(n <= 0 ? "" : getString(R.string.setup_step, n, of));
         stepLabel.setVisibility(n <= 0 ? View.GONE : View.VISIBLE);  // the welcome step has none: no empty line
         back.setVisibility(n <= 0 ? View.INVISIBLE : View.VISIBLE);
-        back.setEnabled(!shownCleaning && !DownloadService.running());
+        back.setEnabled(!shownCleaning);
+        home.setVisibility(shownRunning && !shownCleaning ? View.VISIBLE : View.GONE);
         next.setText(R.string.next);
         next.setEnabled(!shownCleaning);
         next.setOnClickListener(v -> {
@@ -974,50 +1035,27 @@ public final class SetupActivity extends AppCompatActivity {
         dialog.show();
     }
 
-    /** The connection a download would start over, as the guide judges it. */
-    private enum DownloadConnection { READY, METERED_WIFI, CELLULAR, OTHER, OFFLINE }
-
-    /**
-     * Whether the download may start over the connection as it stands, and if
-     * not, why: unmetered Wi-Fi only. Mobile data never starts it, however the
-     * plan is marked, and neither does metered Wi-Fi — tethering included —
-     * nor any other transport, nor no internet at all. Metered is judged both
-     * ways Android reports it (isActiveNetworkMetered, which follows the
-     * user's own metered marking, and the NOT_METERED capability), so a
-     * tethered network marked either way is stopped. A connection that cannot
-     * be read is treated as offline: where the cost is the user's data, not
-     * knowing is not permission. This gates starting only; a download already
-     * running is DownloadService's, and is not paused by a network change here.
-     */
-    private DownloadConnection downloadConnection() {
-        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-        Network network = cm == null ? null : cm.getActiveNetwork();
-        NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
-        if (caps == null
-                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
-            return DownloadConnection.OFFLINE;
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
-            return DownloadConnection.CELLULAR;
-        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
-            return DownloadConnection.OTHER;
-        boolean metered = cm.isActiveNetworkMetered()
-                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
-        return metered ? DownloadConnection.METERED_WIFI : DownloadConnection.READY;
+    // The connection judgment is DownloadService's, shared with the home
+    // screen's resume entry: unmetered Wi-Fi only, mobile data never.
+    private DownloadService.Connection downloadConnection() {
+        return DownloadService.connection(this);
     }
 
     private boolean canStartDownload() {
-        return downloadConnection() == DownloadConnection.READY;
+        return DownloadService.canStartDownload(this);
     }
 
     /** The connection and whether it may start the download, in one line. */
     private String downloadConnectionText() {
-        switch (downloadConnection()) {
-            case READY: return getString(R.string.firmware_connection_ready);
-            case METERED_WIFI: return getString(R.string.firmware_connection_metered_wifi);
-            case CELLULAR: return getString(R.string.firmware_connection_cellular);
-            case OTHER: return getString(R.string.firmware_connection_other);
-            default: return getString(R.string.firmware_connection_offline);
-        }
+        return DownloadService.connectionText(this);
+    }
+
+    /** A download stands unfinished: some of it here, or paused or failed. */
+    private boolean downloadStands() {
+        FirmwareDownload.Phase phase = FirmwareDownload.status.phase;
+        return FirmwareDownload.have(this) > 0
+                || phase == FirmwareDownload.Phase.PAUSED
+                || phase == FirmwareDownload.Phase.FAILED;
     }
 
     /**
@@ -1028,14 +1066,23 @@ public final class SetupActivity extends AppCompatActivity {
      * for the same way from both, and the download starts either way.
      */
     private boolean startDownload() {
+        // Already under way (a double tap, or resumed from the home screen
+        // beside the guide): nothing is started twice, and the step simply
+        // shows the download as it stands.
+        if (DownloadService.running()) {
+            main.postDelayed(this::render, 100);
+            return true;
+        }
         if (!canStartDownload()) return false;
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
-        DownloadService.start(this);
+        // Connecting first, so a start the system refuses leaves its failure
+        // standing in the status instead of being overwritten by this.
         FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING;
         // The last install's failure is acted on now: do not show it beside the download.
         FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
+        DownloadService.start(this);
         main.postDelayed(this::render, 100);
         return true;
     }
@@ -1100,7 +1147,20 @@ public final class SetupActivity extends AppCompatActivity {
             progress = ui.progress(body, dp(20));
             progressText = text(body, "", 15, WHITE);
             progressDetail = text(body, "", 14, GREY);
-            button(body, getString(R.string.local_cancel), v -> DownloadService.pause(this));
+            Button cancel = button(body, getString(R.string.local_cancel), null);
+            cancel.setOnClickListener(v -> {
+                cancel.setEnabled(false);
+                cancel.setAlpha(0.4f);
+                DownloadService.pause(this);
+                main.postDelayed(() -> {
+                    if (DownloadService.localRunning()) {
+                        cancel.setEnabled(true);
+                        cancel.setAlpha(1);
+                    }
+                }, 3000);
+            });
+            text(body, getText(R.string.install_body), 14, GREY);
+            button(body, getString(R.string.firmware_back_home), v -> goHome());
             updateProgress();
             return;
         }
@@ -1123,14 +1183,22 @@ public final class SetupActivity extends AppCompatActivity {
                 progress = ui.progress(body, dp(20));
                 progressText = text(body, "", 15, WHITE);
                 progressDetail = text(body, "", 14, GREY);
+                // install_body above already says the app may be left; this
+                // is the way to the home screen, where the same progress
+                // stands. The install itself goes on in DownloadService.
+                button(body, getString(R.string.firmware_back_home), v -> goHome());
                 updateProgress();
             } else {
-                button(body, getString(R.string.install_start), v -> {
+                Button prepare = button(body, getString(R.string.install_start), null);
+                prepare.setOnClickListener(v -> {
+                    prepare.setEnabled(false);
+                    prepare.setAlpha(0.4f);
                     DownloadService.start(this);
                     FirmwareInstall.status.phase = FirmwareInstall.Phase.RUNNING;
                     main.postDelayed(this::render, 100);
                 });
                 button(body, getString(R.string.firmware_delete), v -> confirmDeleteDownload());
+                button(body, getString(R.string.firmware_back_home), v -> goHome());
             }
             return;
         }
@@ -1152,7 +1220,25 @@ public final class SetupActivity extends AppCompatActivity {
         ui.footer(connections, getString(R.string.settings_download_connections_help));
 
         if (running) {
-            button(body, getString(R.string.firmware_pause), v -> DownloadService.pause(this));
+            Button pause = button(body, getString(R.string.firmware_pause), null);
+            pause.setOnClickListener(v -> {
+                // The pause takes a moment to reach the worker: the button
+                // says so at once, and the shape change re-renders the step
+                // with Resume when it has landed.
+                pause.setText(R.string.firmware_pausing);
+                pause.setEnabled(false);
+                pause.setAlpha(0.4f);
+                DownloadService.pause(this);
+                main.postDelayed(() -> {
+                    if (DownloadService.running() && !DownloadService.installing()) {
+                        pause.setText(R.string.firmware_pause);
+                        pause.setEnabled(true);
+                        pause.setAlpha(1);
+                    }
+                }, 3000);
+            });
+            text(body, getText(R.string.firmware_background_note), 14, GREY);
+            button(body, getString(R.string.firmware_back_home), v -> goHome());
             return;
         }
         boolean started = FirmwareDownload.have(this) > 0;
@@ -1166,14 +1252,20 @@ public final class SetupActivity extends AppCompatActivity {
             // connection line above, until unmetered Wi-Fi is joined.
             Button download = button(body,
                     getString(started ? R.string.firmware_resume : R.string.firmware_download),
-                    v -> {
-                        if (!startDownload()) render();  // turned metered: say why
-                    });
+                    null);
+            download.setOnClickListener(v -> {
+                download.setEnabled(false);
+                download.setAlpha(0.4f);
+                if (!startDownload()) render();  // turned metered: say why
+            });
             download.setEnabled(canStartDownload());
             download.setAlpha(download.isEnabled() ? 1 : 0.4f);
         }
         // Whatever the room: where it is too little, this is what frees it.
         if (started) button(body, getString(R.string.firmware_cancel), v -> cancelDownload());
+        // Paused, failed or not begun: the home screen is a step away too,
+        // and its resume entry stands there beside this one.
+        button(body, getString(R.string.firmware_back_home), v -> goHome());
     }
 
     /**

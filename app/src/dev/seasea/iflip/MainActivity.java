@@ -490,8 +490,8 @@ public class MainActivity extends Activity {
                 FlipProfile.noteGuestReady(getApplicationContext());
                 // The boot in one line, once: to the log, and kept beside the root so the
                 // shared logs' device.txt still has it after this process is gone.
-                BootStats boot = Kernel.stats;
-                String line = boot == null ? null : boot.takeHomeLine();
+                BootStats stats = Kernel.stats;
+                String line = stats == null ? null : stats.takeHomeLine();
                 if (line != null) {
                     android.util.Log.i("iFlip", line);
                     try {

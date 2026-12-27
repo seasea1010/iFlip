@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,8 +37,31 @@ type image struct {
 	size   int64
 }
 
-// workers is how many files are unpacked at once: one a processor.
-var workers = runtime.NumCPU()
+// workers is how many files are unpacked at once: one a processor this
+// process may actually run on. GOMAXPROCS already reflects a CPU quota; the
+// affinity mask (a pin or a cpuset) can only narrow it further. The cap keeps
+// the per-worker reader caches and buffers bounded on many-core hosts: past
+// it the flash, not the processors, is the limit. On a phone (four fast and
+// four slow cores) every core works, and the shared job and range queues let
+// the fast ones take more of the work instead of pinning threads to cores,
+// which would strand a fast core whenever its worker waits on storage.
+var workers = cpuWorkers()
+
+func cpuWorkers() int {
+	n := runtime.GOMAXPROCS(0)
+	if a := affinityCPUs(); a > 0 && a < n {
+		n = a
+	}
+	return min(max(n, 1), 16)
+}
+
+func init() {
+	// No more runnable threads than the workers they serve when a pin or a
+	// cpuset narrowed the pool below the processor count.
+	if workers < runtime.GOMAXPROCS(0) {
+		runtime.GOMAXPROCS(workers)
+	}
+}
 
 func openImage(path string) (*image, error) {
 	f, err := os.Open(path)
@@ -223,12 +248,24 @@ type volumeReader interface {
 
 type extractor struct {
 	extractOptions
-	jobs    chan fileJob
-	first   map[uint64]*fileTarget
-	dirs    []dirMode // in walk order: set backwards, children before parents
-	files   atomic.Int64
-	bytes   atomic.Int64
-	dropped atomic.Int64 // meta: extended attributes too large for the host
+	jobs  chan fileJob
+	first map[uint64]*fileTarget
+	dirs  []dirMode // deferred modes: finish sets them children before parents
+	files atomic.Int64
+	bytes atomic.Int64
+	// dropped: meta extended attributes too large for the host.
+	dropped atomic.Int64
+	// mu guards first, dirs and walked, which the walkers share.
+	mu     sync.Mutex
+	walked map[uint64]bool
+	// openReader makes another reader of the volume for a walker or a range
+	// helper (a Reader is not safe for concurrent use); nil walks and writes
+	// with the one reader it is given.
+	openReader func() (volumeReader, error)
+	// sem bounds how many goroutines write file data at once: a worker holds
+	// a token while it unpacks, and a large file's range helpers may take
+	// the tokens idle workers leave, so the total never passes workers.
+	sem chan struct{}
 }
 
 type dirMode struct {
@@ -256,7 +293,13 @@ func extract(img *image, from, dest string, opts extractOptions, progress func(f
 	// group/other write access until the file or directory is populated.
 	oldMask := syscall.Umask(extractMask)
 	defer syscall.Umask(oldMask)
-	e := &extractor{extractOptions: opts, jobs: make(chan fileJob, 4096), first: map[uint64]*fileTarget{}}
+	e := &extractor{
+		extractOptions: opts,
+		jobs:           make(chan fileJob, 4096),
+		first:          map[uint64]*fileTarget{},
+		openReader:     func() (volumeReader, error) { return img.reader() },
+		sem:            make(chan struct{}, workers),
+	}
 	done := make(chan struct{})
 	var reporter sync.WaitGroup
 	if progress != nil {
@@ -298,13 +341,22 @@ func extract(img *image, from, dest string, opts extractOptions, progress func(f
 					continue // drain
 				default:
 				}
-				if err := e.unpack(r, buf, job); err != nil {
+				e.sem <- struct{}{}
+				select {
+				case <-stop:
+					<-e.sem
+					continue
+				default:
+				}
+				err := e.unpack(r, buf, job)
+				<-e.sem
+				if err != nil {
 					fail(err)
 				}
 			}
 		}()
 	}
-	walkErr := e.dirWalk(walker, top.ID, dest, "", stop, map[uint64]bool{}, 0)
+	walkErr := e.dir(walker, top.ID, dest, "", stop)
 	close(e.jobs)
 	wg.Wait()
 	if walkErr != nil && failure == nil {
@@ -324,22 +376,141 @@ func extract(img *image, from, dest string, opts extractOptions, progress func(f
 	return failure
 }
 
-func (e *extractor) dir(r volumeReader, id uint64, dest, rel string, stop <-chan struct{}) error {
-	return e.dirWalk(r, id, dest, rel, stop, map[uint64]bool{}, 0)
+// dirJob is a directory still to walk. Its parent has been made (or is dest
+// itself), so the files and links found in it can be created at once.
+type dirJob struct {
+	id        uint64
+	dest, rel string
+	depth     int
 }
 
-func (e *extractor) dirWalk(r volumeReader, id uint64, dest, rel string, stop <-chan struct{}, walked map[uint64]bool, depth int) error {
-	select {
-	case <-stop:
-		return nil // a worker failed: extract reports its error
-	default:
+// walkQueue hands directories to the walkers depth-first, so the metadata and
+// the image segments a subtree needs stay near each other, without a
+// goroutine per directory. pending counts the queued and the walking.
+type walkQueue struct {
+	mu      sync.Mutex
+	cond    sync.Cond
+	stack   []dirJob
+	pending int
+	stopped bool
+}
+
+func (q *walkQueue) push(job dirJob) {
+	q.mu.Lock()
+	q.stack = append(q.stack, job)
+	q.pending++
+	q.cond.Signal()
+	q.mu.Unlock()
+}
+
+// pop takes the next directory, waiting while others walk. It reports false
+// when every directory is done or the walk was stopped.
+func (q *walkQueue) pop() (dirJob, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.stack) == 0 && q.pending > 0 && !q.stopped {
+		q.cond.Wait()
 	}
+	if q.stopped || q.pending == 0 {
+		return dirJob{}, false
+	}
+	job := q.stack[len(q.stack)-1]
+	q.stack = q.stack[:len(q.stack)-1]
+	return job, true
+}
+
+func (q *walkQueue) done() {
+	q.mu.Lock()
+	q.pending--
+	if q.pending == 0 {
+		q.cond.Broadcast()
+	}
+	q.mu.Unlock()
+}
+
+func (q *walkQueue) stop() {
+	q.mu.Lock()
+	q.stopped = true
+	q.cond.Broadcast()
+	q.mu.Unlock()
+}
+
+// dir walks the tree under id into dest. Several walkers share it when
+// openReader can give each its own reader: reading a directory, making it and
+// creating its links used to be one goroutine's work, and on a volume of
+// hundreds of thousands of entries it could leave the file workers waiting
+// for jobs. Half as many walkers as file workers (at most four) is enough to
+// keep the job queue fed without crowding out the unpacking itself.
+func (e *extractor) dir(r volumeReader, id uint64, dest, rel string, stop <-chan struct{}) error {
+	e.walked = map[uint64]bool{}
+	queue := &walkQueue{}
+	queue.cond.L = &queue.mu
+	queue.push(dirJob{id, dest, rel, 0})
+	walkers := 1
+	if e.openReader != nil {
+		walkers = min(max(workers/2, 1), 4)
+	}
+	var wg sync.WaitGroup
+	var failOnce sync.Once
+	var failure error
+	fail := func(err error) {
+		failOnce.Do(func() {
+			failure = err
+			queue.stop()
+		})
+	}
+	for i := 0; i < walkers; i++ {
+		wg.Add(1)
+		go func(first bool) {
+			defer wg.Done()
+			r := r
+			if !first {
+				var err error
+				if r, err = e.openReader(); err != nil {
+					fail(err)
+					return
+				}
+			}
+			for {
+				job, ok := queue.pop()
+				if !ok {
+					return
+				}
+				select {
+				case <-stop:
+					// A worker failed: extract reports its error. Drain
+					// the accounting so the other walkers can leave.
+					queue.done()
+					continue
+				default:
+				}
+				err := e.walkDir(r, job, queue, stop)
+				queue.done()
+				if err != nil {
+					fail(err)
+					return
+				}
+			}
+		}(i == 0)
+	}
+	wg.Wait()
+	return failure
+}
+
+// walkDir walks one directory: it makes the directory (unless it is empty or
+// the top), queues its subdirectories, creates its links and queues its
+// files for the workers.
+func (e *extractor) walkDir(r volumeReader, job dirJob, queue *walkQueue, stop <-chan struct{}) error {
+	id, dest, rel, depth := job.id, job.dest, job.rel, job.depth
 	// APFS has no hard links to directories. One met again is in itself, or in two places,
 	// which a few dozen of them can make into more than any host has room for.
-	if depth > 256 || walked[id] {
+	e.mu.Lock()
+	again := depth > 256 || e.walked[id]
+	e.walked[id] = true
+	e.mu.Unlock()
+	if again {
 		return fmt.Errorf("%s: APFS directory in a cycle or in two places, or too deep", rel)
 	}
-	walked[id] = true
 	entries, err := r.ReadDirID(id)
 	if err != nil {
 		return fmt.Errorf("%s: %w", rel, err)
@@ -361,6 +532,11 @@ func (e *extractor) dirWalk(r volumeReader, id uint64, dest, rel string, stop <-
 	}
 	seen := map[string]bool{}
 	for _, ent := range entries {
+		select {
+		case <-stop:
+			return nil
+		default:
+		}
 		childRel := ent.Name
 		if rel != "" {
 			childRel = rel + "/" + ent.Name
@@ -375,9 +551,7 @@ func (e *extractor) dirWalk(r volumeReader, id uint64, dest, rel string, stop <-
 		path := filepath.Join(dest, ent.Name)
 		switch ent.Type {
 		case uint16(types.DT_DIR):
-			if err := e.dirWalk(r, ent.ID, path, childRel, stop, walked, depth+1); err != nil {
-				return err
-			}
+			queue.push(dirJob{ent.ID, path, childRel, depth + 1})
 		case uint16(types.DT_LNK):
 			target, err := r.Readlink(ent.ID)
 			if err != nil {
@@ -388,11 +562,13 @@ func (e *extractor) dirWalk(r volumeReader, id uint64, dest, rel string, stop <-
 				return err
 			}
 		case uint16(types.DT_REG):
+			e.mu.Lock()
 			first := e.first[ent.ID]
 			if first == nil {
 				first = &fileTarget{path: path}
 				e.first[ent.ID] = first
 			}
+			e.mu.Unlock()
 			select {
 			case e.jobs <- fileJob{ent.ID, path, childRel, first}:
 			case <-stop:
@@ -438,8 +614,10 @@ func (e *extractor) mkdir(r volumeReader, id uint64, path string, empty bool) er
 			}
 			return os.Chmod(path, mode)
 		}
-		// Only the walker creates non-empty directories.
+		// Only a walker creates non-empty directories.
+		e.mu.Lock()
 		e.dirs = append(e.dirs, dirMode{path, mode, f.ModTime})
+		e.mu.Unlock()
 	}
 	return nil
 }
@@ -497,6 +675,17 @@ func linkOrCopy(from, to string) error {
 	return copyFile(from, to)
 }
 
+// A file at least rangeThreshold long is written in rangeSize ranges that
+// several goroutines share (fileRanges): the shared cache's subcaches are
+// hundreds of megabytes each and there are only a handful of them, so one
+// worker a file leaves the fast cores idle at the tail and a slow core
+// holding the last file long after the others finish. Ranges are large
+// enough that the writes stay near-sequential on the flash.
+const (
+	rangeThreshold = 32 << 20
+	rangeSize      = 8 << 20
+)
+
 func (e *extractor) file(r volumeReader, buf []byte, id uint64, path string) error {
 	f, err := r.OpenFileID(id)
 	if err != nil {
@@ -514,23 +703,19 @@ func (e *extractor) file(r volumeReader, buf []byte, id uint64, path string) err
 	if err != nil {
 		return err
 	}
-	for off := int64(0); off < f.Size; {
-		n := min(int64(len(buf)), f.Size-off)
-		got, err := f.ReadAt(buf[:n], off)
-		if err != nil && err != io.EOF {
-			out.Close()
-			return err
-		}
-		if int64(got) != n {
-			out.Close()
-			return io.ErrUnexpectedEOF
-		}
-		if _, err := out.Write(buf[:n]); err != nil {
-			out.Close()
-			return err
-		}
-		off += n
-		e.bytes.Add(n)
+	var skipped bool
+	if f.Size >= rangeThreshold && e.openReader != nil && e.sem != nil {
+		skipped, err = e.fileRanges(f, out, buf, id)
+	} else {
+		skipped, err = e.copyRange(f, out, buf, 0, f.Size, nil)
+	}
+	if err == nil && skipped {
+		// A skipped zero span at the end left the file short.
+		err = out.Truncate(f.Size)
+	}
+	if err != nil {
+		out.Close()
+		return err
 	}
 	special := os.ModeSetuid | os.ModeSetgid | os.ModeSticky
 	if existing || mode&extractMask != 0 || mode&special != 0 {
@@ -560,6 +745,144 @@ func (e *extractor) file(r volumeReader, buf []byte, id uint64, path string) err
 	}
 	e.files.Add(1)
 	return nil
+}
+
+// copyRange writes f's [off, off+length) to out at the same offsets, counting
+// the logical bytes as progress whether or not they were zero spans left as
+// holes. failed, when set, stops it between buffers.
+func (e *extractor) copyRange(f *apfs.File, out *os.File, buf []byte, off, length int64, failed *atomic.Bool) (bool, error) {
+	skipped := false
+	for length > 0 {
+		if failed != nil && failed.Load() {
+			return skipped, nil
+		}
+		n := min(int64(len(buf)), length)
+		got, err := f.ReadAt(buf[:n], off)
+		if err != nil && err != io.EOF {
+			return skipped, err
+		}
+		if int64(got) != n {
+			return skipped, io.ErrUnexpectedEOF
+		}
+		skip, err := writeSparseAt(out, buf[:n], off)
+		skipped = skipped || skip
+		if err != nil {
+			return skipped, err
+		}
+		off += n
+		length -= n
+		e.bytes.Add(n)
+	}
+	return skipped, nil
+}
+
+// fileRanges writes a large file range by range. The calling worker always
+// works on ranges itself; helpers join only while a writer token (sem) is
+// free, which is exactly when other workers have run out of files, and the
+// offer is renewed after every range so a file that started while every
+// worker was busy still gains helpers as the others finish. Each helper
+// opens the file through its own reader. The first error stops new ranges;
+// ranges in flight stop between buffers. A partial file is left as it is:
+// the install that owns it starts over from an empty staging.
+func (e *extractor) fileRanges(f *apfs.File, out *os.File, buf []byte, id uint64) (bool, error) {
+	ranges := (f.Size + rangeSize - 1) / rangeSize
+	var next, helpers atomic.Int64
+	var failed atomic.Bool
+	var skipped atomic.Bool
+	var once sync.Once
+	var failure error
+	var wg sync.WaitGroup
+	record := func(err error) {
+		once.Do(func() {
+			failure = err
+			failed.Store(true)
+		})
+	}
+	var work func(f *apfs.File, buf []byte)
+	spawn := func() {
+		// At most one helper a range, and never more than the pool.
+		if helpers.Load() >= min(ranges, int64(workers)) || next.Load() >= ranges || failed.Load() {
+			return
+		}
+		select {
+		case e.sem <- struct{}{}:
+		default:
+			return
+		}
+		helpers.Add(1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-e.sem }()
+			r, err := e.openReader()
+			if err == nil {
+				var hf *apfs.File
+				if hf, err = r.OpenFileID(id); err == nil {
+					work(hf, make([]byte, 1<<20))
+					return
+				}
+			}
+			record(err)
+		}()
+	}
+	work = func(f *apfs.File, buf []byte) {
+		for !failed.Load() {
+			i := next.Add(1) - 1
+			if i >= ranges {
+				return
+			}
+			off := i * rangeSize
+			skip, err := e.copyRange(f, out, buf, off, min(int64(rangeSize), f.Size-off), &failed)
+			if skip {
+				skipped.Store(true)
+			}
+			if err != nil {
+				record(err)
+				return
+			}
+			spawn()
+		}
+	}
+	for range workers {
+		spawn()
+	}
+	work(f, buf)
+	wg.Wait()
+	return skipped.Load(), failure
+}
+
+var zeroBlock [4096]byte
+
+// writeSparseAt writes p at off, leaving whole zero blocks as holes: the
+// shared cache and preallocated files carry long zero runs, and writing them
+// out costs flash bandwidth and wear for bytes a hole reads back as. It
+// reports whether anything was skipped, so the caller can truncate the file
+// to its size when the skipped span was at the end. The block check exits at
+// the first differing byte, so ordinary data pays almost nothing for it.
+func writeSparseAt(out *os.File, p []byte, off int64) (bool, error) {
+	skipped := false
+	start := 0 // where the pending non-zero span of p begins
+	for i := 0; i < len(p); {
+		n := min(len(zeroBlock), len(p)-i)
+		if !bytes.Equal(p[i:i+n], zeroBlock[:n]) {
+			i += n
+			continue
+		}
+		if i > start {
+			if _, err := out.WriteAt(p[start:i], off+int64(start)); err != nil {
+				return skipped, err
+			}
+		}
+		skipped = true
+		i += n
+		start = i
+	}
+	if len(p) > start {
+		if _, err := out.WriteAt(p[start:], off+int64(start)); err != nil {
+			return skipped, err
+		}
+	}
+	return skipped, nil
 }
 
 // applyMeta gives an unpacked file or folder its extended attributes (as ikernel keeps a
@@ -599,9 +922,13 @@ func (e *extractor) applyMeta(r volumeReader, id uint64, path string, m fs.FileM
 	}
 }
 
-// finish restores deferred directory modes, children before parents.
+// finish restores deferred directory modes, children before parents. The
+// walkers append in no particular order, so depth decides.
 func (e *extractor) finish() error {
-	for i := len(e.dirs) - 1; i >= 0; i-- {
+	slices.SortFunc(e.dirs, func(a, b dirMode) int {
+		return strings.Count(b.path, "/") - strings.Count(a.path, "/")
+	})
+	for i := range e.dirs {
 		if err := os.Chmod(e.dirs[i].path, e.dirs[i].mode); err != nil {
 			return err
 		}
@@ -668,6 +995,11 @@ func decryptCmd(args []string) error {
 	return aea.Decrypt(args[0], args[1], key)
 }
 
+// copyBuffers are the copyFile buffers: a denied hard link can mean copying
+// many files, and a megabyte at a time with the zero spans left as holes
+// (writeSparseAt) is far kinder to the flash than io.Copy's 32 KiB.
+var copyBuffers = sync.Pool{New: func() any { return new([1 << 20]byte) }}
+
 func copyFile(from, to string) error {
 	in, err := os.Open(from)
 	if err != nil {
@@ -679,13 +1011,38 @@ func copyFile(from, to string) error {
 		return err
 	}
 	mode := unixMode(info.Mode())
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode|0o600)
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode|0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
+	bufp := copyBuffers.Get().(*[1 << 20]byte)
+	defer copyBuffers.Put(bufp)
+	buf := bufp[:]
+	skipped := false
+	for off := int64(0); ; {
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			skip, werr := writeSparseAt(out, buf[:n], off)
+			skipped = skipped || skip
+			if werr != nil {
+				out.Close()
+				return werr
+			}
+			off += int64(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			out.Close()
+			return rerr
+		}
+	}
+	if skipped {
+		if err := out.Truncate(info.Size()); err != nil {
+			out.Close()
+			return err
+		}
 	}
 	if err := out.Close(); err != nil {
 		return err

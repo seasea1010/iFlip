@@ -27,6 +27,8 @@ type Reader struct {
 	capacity int
 	inflight map[int]*pending
 	decoders sync.Pool
+	// prefetch bounds the segments being decrypted ahead of their readers.
+	prefetch chan struct{}
 }
 
 // pending is a segment one reader is decrypting; the others wait for done.
@@ -61,7 +63,7 @@ func NewReader(source io.ReaderAt, size int64, key []byte, cacheBytes int) (*Rea
 	if cacheBytes <= 0 {
 		cacheBytes = decryptMemoryBudget
 	}
-	r := &Reader{source: source, root: root, inflight: map[int]*pending{}}
+	r := &Reader{source: source, root: root, inflight: map[int]*pending{}, prefetch: make(chan struct{}, 4)}
 	r.decoders.New = func() any { return new(segmentDecoder) }
 	r.capacity = max(1, cacheBytes/int(root.SegmentSize))
 	r.cache, err = simplelru.NewLRU[int, *pending](r.capacity, nil)
@@ -129,9 +131,46 @@ func (r *Reader) segment(index int) *pending {
 	return p
 }
 
+// prefetchSegment starts decrypting a segment before a reader asks for it,
+// when a prefetch slot is free and it is neither cached nor already being
+// decrypted. A large sequential read (a file being unpacked) crosses into
+// the next segment as soon as this one is copied out and written; starting
+// that segment's decryption now overlaps it with the copy and the write
+// instead of stalling the worker at the boundary. A segment that fails its
+// checks is not cached, so the reader that reaches it decrypts it again and
+// gets the error itself: prefetching never hides damage.
+func (r *Reader) prefetchSegment(index int) {
+	if index < 0 || index >= len(r.segments) {
+		return
+	}
+	r.mu.Lock()
+	_, inflight := r.inflight[index]
+	cached := r.cache.Contains(index)
+	r.mu.Unlock()
+	if inflight || cached {
+		return
+	}
+	select {
+	case r.prefetch <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-r.prefetch }()
+		part := r.segment(index)
+		part.readers.Add(-1)
+	}()
+}
+
 func (r *Reader) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("negative AEA offset")
+	}
+	// Only file-sized reads prefetch: the 4 KiB metadata reads jump around
+	// the image, and decrypting the segment after each would evict the
+	// segments the unpacking is actually using.
+	if len(p) > 64<<10 && off < r.Size() {
+		r.prefetchSegment(int(off/int64(r.root.SegmentSize)) + 1)
 	}
 	n := 0
 	for n < len(p) && off < r.Size() {

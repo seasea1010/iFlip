@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -204,6 +205,12 @@ func install(args []string) error {
 	if !ok {
 		return fmt.Errorf("no firmware known for %s", *device)
 	}
+	// Unpacking allocates metadata by the hundred thousand while the guest
+	// is not running and this process exists only for the install: let the
+	// heap grow further between collections instead of spending a core on
+	// them. The segment and reader caches bound the live set well under
+	// what the device has.
+	debug.SetGCPercent(200)
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
 	// Where the registry step reads the device tree, which an OTA is unpacked with.
@@ -379,6 +386,13 @@ func install(args []string) error {
 		if err := os.WriteFile(filepath.Join(*root, f), nil, 0o644); err != nil {
 			return err
 		}
+	}
+	// One batched flush for the whole install, markers included, before the
+	// images it came from are deleted: without it a power cut here could
+	// keep the markers, lose unpacked files, and have nothing left to
+	// reinstall from. If the flush fails the images stay for a retry.
+	if err := syncTree(*root); err != nil {
+		return fmt.Errorf("flush the installed root: %w", err)
 	}
 	if !*keep && !*local {
 		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage, fw.ota} {

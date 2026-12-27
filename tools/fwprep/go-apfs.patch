@@ -1,29 +1,59 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Local changes to github.com/blacktop/go-apfs v1.0.34 (Apache-2.0).
-# Reuse parsed APFS nodes, inflate whole zlib chunks into the caller's buffer, and
-# hash a sealed tree's nodes as its integrity metadata says (SHA-256 or SHA3-256).
-
+# Reuse parsed APFS nodes, search the tree and map indexes instead of scanning
+# them, inflate whole zlib chunks into the caller's buffer, and hash a sealed
+# tree's nodes as its integrity metadata says (SHA-256 or SHA3-256).
 --- a/reader.go
 +++ b/reader.go
-@@ -2,0 +3,6 @@
+@@ -1,10 +1,17 @@
+ package apfs
+ 
 +/*
 +#cgo LDFLAGS: -lz
 +#include <zlib.h>
 +*/
 +import "C"
 +
-@@ -7,0 +14 @@
+ import (
+ 	"bytes"
+ 	"cmp"
+ 	"compress/zlib"
+ 	"crypto/sha256"
 +	"crypto/sha3"
-@@ -14,0 +22,2 @@
+ 	"encoding/binary"
+ 	"fmt"
+ 	"io"
+@@ -12,6 +19,8 @@
+ 	"slices"
+ 	"sort"
+ 	"strings"
 +	"sync"
 +	"unsafe"
-@@ -89 +98,2 @@
+ 
+ 	"github.com/blacktop/go-apfs/types"
+ 	"github.com/blacktop/lzfse-cgo"
+@@ -86,7 +95,8 @@
+ 	rootOID     uint64
+ 	root        uint64
+ 	extentRoot  uint64
 -	sealed      bool // the volume sets APFS_INCOMPAT_SEALED_VOLUME
 +	sealed      bool                           // the volume sets APFS_INCOMPAT_SEALED_VOLUME
 +	sum         func([]byte) [sha256.Size]byte // a sealed tree's hash of a node
-@@ -97,0 +108 @@
+ 	cache       *lru.Cache[uint64, *readerBlock]
+ }
+ 
+@@ -95,6 +105,7 @@
+ // handed to a caller that requires a checksum. sum is its SHA-256 once a
+ // sealed parent has asked for it.
+ type readerBlock struct {
 +	node        *readerNode
-@@ -214,0 +226,7 @@
+ 	data        []byte
+ 	checksummed bool
+ 	sum         [sha256.Size]byte
+@@ -212,6 +223,13 @@
+ 	r.rootOID = le.Uint64(volume[136:])
+ 	r.extentRoot = le.Uint64(volume[1032:])
+ 	r.sealed = le.Uint64(volume[56:])&uint64(types.APFS_INCOMPAT_SEALED_VOLUME) != 0
 +	r.sum = sha256.Sum256
 +	// A seal without integrity metadata has the first hash there was.
 +	if meta := le.Uint64(volume[1024:]); r.sealed && meta != 0 {
@@ -31,7 +61,13 @@
 +			return nil, err
 +		}
 +	}
-@@ -221,0 +240,32 @@
+ 	r.root, err = r.mapping(r.omap, r.rootOID, r.transaction)
+ 	if err != nil {
+ 		return nil, err
+@@ -219,6 +237,38 @@
+ 	return r, nil
+ }
+ 
 +// The hashes a seal names (im_hash_type of integrity_meta_phys_t), each of 32
 +// bytes: SHA-256, and SHA3-256 as the iPhone19,4 images of iOS 27.2.1 have it.
 +const (
@@ -64,18 +100,39 @@
 +	}
 +}
 +
-@@ -247,2 +297,2 @@
+ // readFull fills p from source at off. io.ReaderAt allows a read that ends at
+ // the end of its input to return io.EOF along with all the bytes, so only a
+ // short read is an error.
+@@ -244,21 +294,21 @@
+ 
+ // treeBlock returns a file-system or file-extent tree node. On a sealed volume
+ // the node may be header-less instead of checksummed, and a non-empty hash
 -// must match its SHA-256.
 -func (r *Reader) treeBlock(address uint64, hash []byte) ([]byte, error) {
 +// must match the seal's hash of it.
 +func (r *Reader) treeBlock(address uint64, hash []byte) (*readerBlock, error) {
-@@ -255 +305 @@
+ 	block, err := r.load(address, r.sealed)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	if len(hash) > 0 {
+ 		if !block.summed {
 -			block.sum, block.summed = sha256.Sum256(block.data), true
 +			block.sum, block.summed = r.sum(block.data), true
-@@ -261 +311 @@
+ 		}
+ 		if !bytes.Equal(hash, block.sum[:]) {
+ 			return nil, fmt.Errorf("APFS child hash mismatch")
+ 		}
+ 	}
 -	return block.data, nil
 +	return block, nil
-@@ -289,0 +340,12 @@
+ }
+ 
+ // load returns the block at address from the cache or the source. It must pass
+@@ -287,6 +337,18 @@
+ 	return block, nil
+ }
+ 
 +// Hold the parsed records for the lifetime of the validated block.
 +func (b *readerBlock) parseNode() (readerNode, error) {
 +	if b.node != nil {
@@ -88,19 +145,117 @@
 +	return n, err
 +}
 +
-@@ -350 +412 @@
+ func parseReaderNode(data []byte) (readerNode, error) {
+ 	var node readerNode
+ 	if len(data) != readerBlockSize {
+@@ -347,24 +409,29 @@
+ 
+ func (r *Reader) mapping(root, object, transaction uint64) (uint64, error) {
+ 	for range readerMaxDepth {
 -		data, err := r.block(root)
 +		block, err := r.load(root, false)
-@@ -354 +416 @@
+ 		if err != nil {
+ 			return 0, err
+ 		}
 -		node, err := parseReaderNode(data)
 +		node, err := block.parseNode()
-@@ -401 +463 @@
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		selected := -1
+-		for i, rec := range node.records {
+-			if len(rec.key) < 16 || len(rec.value) < 8 {
+-				return 0, fmt.Errorf("short APFS mapping")
++		// The keys sort by object, then transaction: the mapping is the
++		// last one not past the object asked for. This descent runs for
++		// every tree node of every file, so search it instead of scanning.
++		short := false
++		selected := sort.Search(len(node.records), func(i int) bool {
++			rec := node.records[i]
++			if len(rec.key) < 16 {
++				short = true
++				return true
+ 			}
+ 			oid, xid := le.Uint64(rec.key), le.Uint64(rec.key[8:])
+-			if oid > object || (oid == object && xid > transaction) {
+-				break
+-			}
+-			selected = i
++			return oid > object || (oid == object && xid > transaction)
++		}) - 1
++		if short || (selected >= 0 && len(node.records[selected].value) < 8) {
++			return 0, fmt.Errorf("short APFS mapping")
+ 		}
+ 		if selected < 0 {
+ 			return 0, fmt.Errorf("missing APFS mapping %#x", object)
+@@ -386,23 +453,29 @@
+ 	if physical {
+ 		root = r.extentRoot
+ 	}
+-	return r.collect(nil, root, object, physical, map[uint64]bool{}, 0, nil)
++	var visited []uint64
++	return r.collect(nil, root, object, physical, &visited, 0, nil)
+ }
+ 
+ // collect appends the records for object under the node at address to result.
+ // It is the one descent for both the file-system tree and the file-extent
+ // tree; physical selects the extent tree's key layout and direct child
+ // addresses. An object with no records yields none, without an error.
+-func (r *Reader) collect(result []record, address, object uint64, physical bool, visited map[uint64]bool, depth int, hash []byte) ([]record, error) {
+-	if depth >= readerMaxDepth || len(visited) >= readerMaxNodes || visited[address] {
++func (r *Reader) collect(result []record, address, object uint64, physical bool, visited *[]uint64, depth int, hash []byte) ([]record, error) {
++	// visited is every node this lookup has entered, shared across its
++	// branches so a child named twice is refused instead of collected
++	// twice (or, level after level, exponentially often). It stays short
++	// (the depth, plus the leaves one object spans), so a slice searched
++	// linearly beats a map allocated for every file.
++	if depth >= readerMaxDepth || len(*visited) >= readerMaxNodes || slices.Contains(*visited, address) {
+ 		return nil, fmt.Errorf("APFS tree cycle or traversal limit")
+ 	}
+-	visited[address] = true
 -	data, err := r.treeBlock(address, hash)
++	*visited = append(*visited, address)
 +	block, err := r.treeBlock(address, hash)
-@@ -405 +467 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
 -	node, err := parseReaderNode(data)
 +	node, err := block.parseNode()
-@@ -1044,0 +1107,27 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -417,15 +490,18 @@
+ 		}
+ 		return result, nil
+ 	}
+-	for i, rec := range node.records {
+-		lower := rec.treeID(physical)
+-		upper := ^uint64(0)
+-		if i+1 < len(node.records) {
+-			upper = node.records[i+1].treeID(physical)
+-		}
+-		if object < lower || object > upper {
+-			continue
+-		}
++	// The child keys sort by treeID, and a child holds the object when its
++	// key is not past it and the next child's key is not before it, so the
++	// children to visit are a contiguous run found by searching, not by
++	// scanning every key of every index node of every file.
++	lo := sort.Search(len(node.records), func(i int) bool {
++		return node.records[i].treeID(physical) >= object
++	})
++	hi := sort.Search(len(node.records), func(i int) bool {
++		return node.records[i].treeID(physical) > object
++	})
++	for i := max(lo-1, 0); i < min(hi, len(node.records)); i++ {
++		rec := node.records[i]
+ 		if len(rec.value) < 8 {
+ 			return nil, fmt.Errorf("short APFS child")
+ 		}
+@@ -1042,6 +1118,33 @@
+ 	return chunks, nil
+ }
+ 
 +// zlibResourceChunks bounds each encoded length at readerChunkSize + 1.
 +var encodedPool = sync.Pool{New: func() any { return new([readerChunkSize + 1]byte) }}
 +
@@ -128,7 +283,13 @@
 +	return nil
 +}
 +
-@@ -1054 +1143,13 @@
+ func (r *compressedReader) ReadAt(p []byte, off int64) (int, error) {
+ 	if off < 0 {
+ 		return 0, fmt.Errorf("negative compressed offset")
+@@ -1051,7 +1154,19 @@
+ 	}
+ 	n := 0
+ 	for n < len(p) && off < r.size {
 -		data, err := r.chunk(int(off / readerChunkSize))
 +		// Sequential extraction consumes each whole chunk once. Inflate it
 +		// into the caller's buffer instead of allocating and caching a copy.
@@ -143,9 +304,15 @@
 +			continue
 +		}
 +		data, err := r.chunk(index)
+ 		if err != nil {
+ 			return n, err
+ 		}
 --- a/reader_test.go
 +++ b/reader_test.go
-@@ -672,0 +673,15 @@
+@@ -670,6 +670,21 @@
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
 +	// Read full chunks into a single destination, including the short final one.
 +	whole := make([]byte, file.Size)
 +	want := bytes.Join([][]byte{plain, stored[1:], []byte("END")}, nil)
@@ -161,3 +328,6 @@
 +	if n, err := corrupt.ReadAt(whole, 0); n != 0 || err == nil {
 +		t.Fatalf("invalid zlib checksum: %d, %v", n, err)
 +	}
+ 	var out [7]byte
+ 	n, err := file.ReadAt(out[:], readerChunkSize-3)
+ 	if n != 7 || err != nil || string(out[:]) != "AAABBBB" {

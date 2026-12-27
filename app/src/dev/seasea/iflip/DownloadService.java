@@ -11,6 +11,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
@@ -26,7 +29,9 @@ import java.io.IOException;
 /**
  * The firmware's download (FirmwareDownload) and then its install (FirmwareInstall), in the
  * foreground with a notification, so that they go on while the user is elsewhere and the
- * screen is off: they take a while.
+ * screen is off: they take a while. Neither the guide nor the home screen owns the work:
+ * both only read its status and ask for a start or a pause, so leaving either screen —
+ * the guide for the home screen included — never stops it.
  */
 public final class DownloadService extends Service {
     static final String START = "dev.seasea.iflip.download.START", PAUSE = "dev.seasea.iflip.download.PAUSE";
@@ -100,6 +105,11 @@ public final class DownloadService extends Service {
     private WifiManager.WifiLock wifi;
 
     static void start(Context c) {
+        // Already running (a double tap, or the guide and the home screen both
+        // asking): the one worker goes on, and no second start is sent. A start
+        // sent before onStartCommand has run is likewise folded into that
+        // worker there, so a download is never begun twice.
+        if (running != null) return;
         if (!request(c, new Intent(c, DownloadService.class).setAction(START), "start")) {
             FirmwareDownload.status.error = "service not started";
             FirmwareDownload.status.noSpace = false;
@@ -119,6 +129,54 @@ public final class DownloadService extends Service {
 
     static boolean installing() {
         return installing != null;
+    }
+
+    /** The connection a download would start over, as the guide and the home screen judge it. */
+    enum Connection { READY, METERED_WIFI, CELLULAR, OTHER, OFFLINE }
+
+    /**
+     * Whether the download may start over the connection as it stands, and if
+     * not, why: unmetered Wi-Fi only. Mobile data never starts it, however the
+     * plan is marked, and neither does metered Wi-Fi — tethering included —
+     * nor any other transport, nor no internet at all. Metered is judged both
+     * ways Android reports it (isActiveNetworkMetered, which follows the
+     * user's own metered marking, and the NOT_METERED capability), so a
+     * tethered network marked either way is stopped. A connection that cannot
+     * be read is treated as offline: where the cost is the user's data, not
+     * knowing is not permission. This gates starting only; a download already
+     * running is the worker's, and is not paused by a network change here.
+     * One judgment for every screen that offers a start, so resuming from the
+     * home screen is stopped on mobile data exactly as in the guide.
+     */
+    static Connection connection(Context c) {
+        ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+        Network network = cm == null ? null : cm.getActiveNetwork();
+        NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+        if (caps == null
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+            return Connection.OFFLINE;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+            return Connection.CELLULAR;
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+            return Connection.OTHER;
+        boolean metered = cm.isActiveNetworkMetered()
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        return metered ? Connection.METERED_WIFI : Connection.READY;
+    }
+
+    static boolean canStartDownload(Context c) {
+        return connection(c) == Connection.READY;
+    }
+
+    /** The connection and whether it may start the download, in one line. */
+    static String connectionText(Context c) {
+        switch (connection(c)) {
+            case READY: return c.getString(R.string.firmware_connection_ready);
+            case METERED_WIFI: return c.getString(R.string.firmware_connection_metered_wifi);
+            case CELLULAR: return c.getString(R.string.firmware_connection_cellular);
+            case OTHER: return c.getString(R.string.firmware_connection_other);
+            default: return c.getString(R.string.firmware_connection_offline);
+        }
     }
 
     @Override

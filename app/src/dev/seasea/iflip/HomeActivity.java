@@ -2,11 +2,15 @@
 
 package dev.seasea.iflip;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -20,6 +24,7 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
 
 /**
  * The front door. Opening the app lands here and starts nothing: the guest's state,
@@ -31,7 +36,12 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
  * its dynamic colour where the system offers it), built in code like the rest of the
  * app. While this screen waits it does no periodic work: state is read once on
  * resume, on a background thread, and only a running or downloading guest is
- * re-read every few seconds, and only while the screen is in front.
+ * re-read every few seconds, and only while the screen is in front. A firmware
+ * download or install under way — or paused, failed or downloaded and waiting
+ * to be prepared — stands in the status card with its progress and the
+ * pause/resume entry, kept current twice a second while it is shown: the work
+ * is DownloadService's, so this screen and the guide can be left and returned
+ * to without stopping it, and either shows the progress as it then stands.
  */
 public final class HomeActivity extends AppCompatActivity {
     private enum Status { CHECKING, NOT_SETUP, DOWNLOADING, READY, RUNNING, CRASHED }
@@ -57,6 +67,17 @@ public final class HomeActivity extends AppCompatActivity {
     private TextView statusDetail;
     private MaterialButton primaryButton;
     private MaterialButton stopButton;
+    // The firmware download/install in the status card (updateDownload).
+    private LinearProgressIndicator downloadProgress;
+    private TextView downloadDetail;
+    private MaterialButton downloadActionButton;
+    private boolean downloadShown;  // the section stands: downloadTick keeps it current
+    private boolean downloadWasRunning;  // at the last snapshot/tick: a change refreshes the screen
+    private boolean downloadFirmware;  // cached from the snapshot, with the two below
+    private boolean downloadDownloaded;
+    private long downloadHave;
+    private int downloadPending;  // 0 none, 1 a pause asked for, 2 a start asked for
+    private long downloadPendingSince;
     private TextView profileDetected;
     private MaterialButtonToggleGroup profileToggle;
     private final int[] profileButtonIds = new int[FlipProfile.Mode.values().length];
@@ -74,6 +95,25 @@ public final class HomeActivity extends AppCompatActivity {
             refreshLight();
         }
     };
+
+    // While the download section stands: its progress follows the worker, a
+    // paused download's resume entry follows the connection (joining
+    // unmetered Wi-Fi enables it in place), and a start or end beside this
+    // screen refreshes the whole screen once (title, primary button, checks).
+    private final Runnable downloadTick = new Runnable() {
+        @Override public void run() {
+            if (!resumed) return;
+            if (DownloadService.running() != downloadWasRunning) refresh(false);
+            updateDownload();
+            if (downloadShown || DownloadService.running())
+                main.postDelayed(this, 500);
+        }
+    };
+
+    private void scheduleDownloadTick() {
+        main.removeCallbacks(downloadTick);
+        if (resumed) main.postDelayed(downloadTick, 500);
+    }
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -105,6 +145,7 @@ public final class HomeActivity extends AppCompatActivity {
     protected void onPause() {
         resumed = false;
         main.removeCallbacks(poll);
+        main.removeCallbacks(downloadTick);
         super.onPause();
     }
 
@@ -207,6 +248,20 @@ public final class HomeActivity extends AppCompatActivity {
         statusBody.addView(statusTitle);
         statusDetail = text(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, "");
         statusBody.addView(statusDetail, rowParams(6));
+        // The firmware download/install, where there is one to show: its
+        // progress and the pause/resume entry (updateDownload decides).
+        downloadProgress = new LinearProgressIndicator(this);
+        downloadProgress.setMax(1000);
+        downloadProgress.setVisibility(View.GONE);
+        statusBody.addView(downloadProgress, rowParams(12));
+        downloadDetail = text(
+                com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, "");
+        downloadDetail.setVisibility(View.GONE);
+        statusBody.addView(downloadDetail, rowParams(8));
+        downloadActionButton = button("", true);
+        downloadActionButton.setVisibility(View.GONE);
+        downloadActionButton.setOnClickListener(v -> downloadAction());
+        statusBody.addView(downloadActionButton, rowParams(12));
         primaryButton = button("", false);
         primaryButton.setEnabled(false);
         primaryButton.setOnClickListener(v -> primary());
@@ -337,10 +392,14 @@ public final class HomeActivity extends AppCompatActivity {
         boolean batteryUnrestricted;
         Gpu.Probe probe;  // null: not probed this time
         boolean cpuAllowed;
+        boolean downloading;  // DownloadService was running when the refresh began
+        boolean downloaded;  // the firmware is down, not yet installed
+        long downloadHave;  // how much of it is on the device
     }
 
-    private void refresh(boolean forceProbe) {
-        if (refreshing) return;
+    /** Whether a refresh was begun (one already out answers false). */
+    private boolean refresh(boolean forceProbe) {
+        if (refreshing) return false;
         refreshing = true;
         final boolean downloading = DownloadService.running();
         final Context app = getApplicationContext();
@@ -380,6 +439,9 @@ public final class HomeActivity extends AppCompatActivity {
             s.phantom = Setup.phantom(app);
             s.batteryUnrestricted = Setup.batteryUnrestricted(app);
             s.cpuAllowed = Gpu.cpuAllowed(app, Kernel.home(app));
+            s.downloading = downloading;
+            s.downloaded = !s.firmware && FirmwareDownload.downloaded(app);
+            s.downloadHave = s.firmware ? 0 : FirmwareDownload.have(app);
             if (cachedProbe != null && cachedProbeFor == s.device && !forceProbe) {
                 s.probe = cachedProbe;
             } else if (!running && !downloading) {
@@ -393,6 +455,7 @@ public final class HomeActivity extends AppCompatActivity {
                 apply(s);
             });
         }, "home-refresh").start();
+        return true;
     }
 
     /** While a guest runs or downloads: only whether that is still so, every few seconds. */
@@ -494,7 +557,214 @@ public final class HomeActivity extends AppCompatActivity {
         memoryLimit.refresh(s.status == Status.RUNNING);
 
         buildChecks(s);
+        downloadFirmware = s.firmware;
+        downloadDownloaded = s.downloaded;
+        downloadHave = s.downloadHave;
+        downloadWasRunning = s.downloading;
+        updateDownload();
+        if (downloadShown || DownloadService.running()) scheduleDownloadTick();
         schedulePoll();
+    }
+
+    /** Progress in permille, clamped: a stray count never shows past 100 %. */
+    private static int permille(long done, long total) {
+        if (total <= 0 || done <= 0) return 0;
+        if (done >= total) return 1000;
+        return (int) (done * 1000 / total);
+    }
+
+    /** What the download is doing, in words: the guide's own lines for it. */
+    private String downloadPhaseDetail(FirmwareDownload.Status s, long done, long total) {
+        switch (s.phase) {
+            case CONNECTING: return getString(R.string.firmware_connecting);
+            case DOWNLOADING:
+                return s.speed > 0 ? getString(R.string.firmware_speed,
+                        Setup.bytes((long) s.speed),
+                        Setup.duration(this, s.etaSeconds >= 0 ? s.etaSeconds
+                                : (long) ((total - done) / s.speed))) : "";
+            case RECONNECTING:
+                return getString(R.string.firmware_reconnecting)
+                        + (s.retryIn > 0 ? " " + getString(R.string.firmware_waiting, s.retryIn) : "");
+            case WAITING: return getString(R.string.firmware_waiting, s.retryIn);
+            case VERIFYING: return getString(R.string.firmware_verifying);
+            case PAUSED:
+                return getString(s.meteredPaused
+                        ? R.string.firmware_paused_metered : R.string.firmware_paused);
+            case FAILED:
+                return getString(R.string.firmware_error,
+                        s.noSpace ? getString(R.string.firmware_no_space) : s.error);
+            default: return "";
+        }
+    }
+
+    /**
+     * The download section of the status card, from the worker's status as it
+     * stands: under way (download, install, a local IPSW, a cleanup), paused
+     * or failed with some of it here, or downloaded and waiting to be
+     * prepared. Hidden where there is nothing of the kind — not begun, or the
+     * firmware installed. The action is the one that fits: Pause while it
+     * runs, Resume (or Download) while it stands, Prepare once it is down;
+     * an install has no pause anywhere, so none is offered for it. A resume
+     * that may not start — mobile data, metered Wi-Fi, too little room —
+     * stands disabled with the reason in the detail, and downloadTick keeps
+     * both current, so joining unmetered Wi-Fi enables it in place.
+     */
+    private void updateDownload() {
+        boolean running = DownloadService.running();
+        boolean cleaning = DownloadService.cleaning();
+        boolean local = DownloadService.localRunning();
+        boolean installing = DownloadService.installing();
+        FirmwareDownload.Status s = FirmwareDownload.status;
+        FirmwareInstall.Status install = FirmwareInstall.status;
+        boolean downloaded = downloadDownloaded;
+        boolean show = !downloadFirmware && (running || cleaning || downloaded
+                || downloadHave > 0
+                || s.phase == FirmwareDownload.Phase.PAUSED
+                || s.phase == FirmwareDownload.Phase.FAILED
+                || install.phase == FirmwareInstall.Phase.FAILED);
+        downloadShown = show;
+        int visibility = show ? View.VISIBLE : View.GONE;
+        downloadProgress.setVisibility(visibility);
+        downloadDetail.setVisibility(visibility);
+        if (!show) {
+            downloadActionButton.setVisibility(View.GONE);
+            downloadPending = 0;
+            return;
+        }
+        // A pause or start asked for has landed, or has had long enough:
+        // the button answers again either way, never silently dead.
+        if ((downloadPending == 1 && !running) || (downloadPending == 2 && running)
+                || (downloadPending != 0
+                        && SystemClock.uptimeMillis() - downloadPendingSince > 10000))
+            downloadPending = 0;
+
+        long total = FirmwareDownload.total(this);
+        String detail;
+        String action = null;
+        boolean actionEnabled = true;
+        boolean indeterminate = false;
+        int progress = 0;
+        if (cleaning) {
+            indeterminate = true;
+            detail = getString(R.string.staging_working);
+        } else if (local || installing) {
+            if (installing) {
+                progress = permille(install.done, FirmwareInstall.total());
+                detail = SetupActivity.installStep(this) + " · " + progress / 10 + " % · "
+                        + FirmwareInstall.progressDetail(this);
+            } else {
+                indeterminate = true;
+                detail = getString(R.string.local_install);
+            }
+            if (local) {
+                action = getString(R.string.local_cancel);
+                actionEnabled = downloadPending == 0;
+            }
+        } else if (running) {
+            progress = permille(s.done, total);
+            detail = getString(R.string.firmware_progress,
+                    Setup.bytes(s.done), Setup.bytes(total));
+            String phase = downloadPhaseDetail(s, s.done, total);
+            if (!phase.isEmpty()) detail += " · " + phase;
+            action = getString(downloadPending == 1
+                    ? R.string.firmware_pausing : R.string.firmware_pause);
+            actionEnabled = downloadPending == 0;
+        } else if (downloaded) {
+            progress = 1000;
+            detail = install.phase == FirmwareInstall.Phase.FAILED && install.error != null
+                    ? install.error : getString(R.string.firmware_downloaded);
+            if (downloadPending == 2)
+                detail += " · " + getString(R.string.install_starting);
+            action = getString(R.string.install_start);
+            actionEnabled = downloadPending == 0;
+        } else {
+            long done = Math.max(downloadHave, 0);
+            progress = permille(done, total);
+            detail = getString(R.string.firmware_progress,
+                    Setup.bytes(done), Setup.bytes(total));
+            String phase = downloadPhaseDetail(s, done, total);
+            if (!phase.isEmpty()) detail += " · " + phase;
+            else if (done > 0) detail += " · " + getString(R.string.firmware_paused);
+            if (install.phase == FirmwareInstall.Phase.FAILED && install.error != null)
+                detail = install.error + "\n" + detail;
+            boolean room = Setup.storageOk(this);
+            boolean canStart = DownloadService.canStartDownload(this);
+            if (!room)
+                detail += "\n" + getString(R.string.device_storage_low,
+                        Setup.bytes(Setup.freeStorage(this)),
+                        Setup.bytes(Setup.storageNeeded(this)));
+            else if (!canStart)
+                detail += "\n" + DownloadService.connectionText(this);
+            action = getString(done > 0 ? R.string.firmware_resume : R.string.firmware_download);
+            actionEnabled = room && canStart && downloadPending == 0;
+        }
+        downloadProgress.setIndeterminate(indeterminate);
+        if (!indeterminate) downloadProgress.setProgress(progress);
+        downloadDetail.setText(detail);
+        downloadProgress.setContentDescription(detail);
+        if (action == null) {
+            downloadActionButton.setVisibility(View.GONE);
+        } else {
+            downloadActionButton.setVisibility(View.VISIBLE);
+            downloadActionButton.setText(action);
+            downloadActionButton.setEnabled(actionEnabled);
+        }
+    }
+
+    /**
+     * The download section's button, judged again at the tap rather than by
+     * the label drawn: pause what runs, prepare what is downloaded, resume
+     * what stands — the last under the guide's own connection judgment
+     * (DownloadService.canStartDownload), so mobile data stops a resume
+     * here exactly as in the guide, with the reason said aloud.
+     */
+    private void downloadAction() {
+        if (downloadPending != 0 || DownloadService.cleaning()) return;
+        if (DownloadService.localRunning()
+                || (DownloadService.running() && !DownloadService.installing())) {
+            downloadPending = 1;
+            downloadPendingSince = SystemClock.uptimeMillis();
+            DownloadService.pause(this);
+            updateDownload();
+            scheduleDownloadTick();
+            return;
+        }
+        if (DownloadService.running()) return;  // installing: no pause to offer
+        if (downloadDownloaded) {
+            downloadPending = 2;
+            downloadPendingSince = SystemClock.uptimeMillis();
+            FirmwareInstall.status.phase = FirmwareInstall.Phase.RUNNING;
+            DownloadService.start(this);
+            updateDownload();
+            scheduleDownloadTick();
+            return;
+        }
+        if (!Setup.storageOk(this)) {
+            Toast.makeText(this, getString(R.string.device_storage_low,
+                    Setup.bytes(Setup.freeStorage(this)),
+                    Setup.bytes(Setup.storageNeeded(this))), Toast.LENGTH_LONG).show();
+            updateDownload();
+            return;
+        }
+        if (!DownloadService.canStartDownload(this)) {
+            Toast.makeText(this, DownloadService.connectionText(this),
+                    Toast.LENGTH_LONG).show();
+            updateDownload();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
+        downloadPending = 2;
+        downloadPendingSince = SystemClock.uptimeMillis();
+        // Connecting first, so a start the system refuses leaves its failure
+        // standing in the status instead of being overwritten by this.
+        FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING;
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
+        DownloadService.start(this);
+        updateDownload();
+        scheduleDownloadTick();
     }
 
     private void checkRow(String title, String detail, String guide) {
